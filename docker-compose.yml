@@ -1,0 +1,13 @@
+# Local, fully self-hosted VisionCraft: http://localhost:8000
+services:
+  visioncraft:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["vcdata:/data"]
+    environment:
+      VC_WORKER: local
+      VC_CORS_ORIGINS: "*"
+    # Uncomment to use an NVIDIA GPU (requires nvidia-container-toolkit and a CUDA torch build)
+    # deploy: { resources: { reservations: { devices: [{ capabilities: [gpu] }] } } }
+volumes:
+  vcdata:
