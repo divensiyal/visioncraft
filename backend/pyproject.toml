@@ -1,0 +1,20 @@
+[project]
+name = "visioncraft"
+version = "0.1.0"
+description = "Describe what to detect, drop in raw images, get a deployable object detector."
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-or-later" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "B008", "SIM108"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
