@@ -1,0 +1,13 @@
+# API / control plane. Light enough for a 512 MB free-tier instance:
+# no torch here - inference of distilled models uses ONNX Runtime.
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0.30
+pydantic-settings>=2.4
+python-multipart>=0.0.9
+pillow>=10.4
+numpy>=1.26
+onnxruntime>=1.19
+httpx>=0.27
+boto3>=1.34          # S3-compatible storage (Supabase / R2 / MinIO)
+psycopg[binary]>=3.2 # Postgres in production

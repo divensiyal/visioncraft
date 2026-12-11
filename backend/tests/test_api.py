@@ -1,0 +1,159 @@
+"""End-to-end API flow with a fake worker (no ML models needed)."""
+
+import io
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import jobs as jobs_mod
+from app.main import app
+from app.workers.base import Worker
+
+WS = {"X-Workspace": "test-workspace-1"}
+
+
+class FakeWorker(Worker):
+    """Votes: 3 voters. Even-numbered images get a box all voters agree on; odd ones get
+    a box only one voter sees (-> review queue)."""
+
+    name = "fake"
+
+    def label(self, task, on_votes, on_progress):
+        for i, (image_id, _key) in enumerate(task.items):
+            dets = [[v, 0, 0.1, 0.1, 0.5, 0.6, 0.9] for v in range(3)]
+            if i % 2 == 1:
+                dets = [[0, 0, 0.2, 0.2, 0.4, 0.4, 0.9]]
+            on_votes(
+                image_id,
+                {
+                    "voters": ["a", "b", "c"],
+                    "voter_classes": [[0], [0], [0]],
+                    "detections": dets,
+                    "latency_ms": {"total": 30.0, "per_pass": 10.0},
+                },
+            )
+            on_progress((i + 1) / len(task.items), "x")
+        return {"device": "fake"}
+
+    def train(self, task, on_progress):  # pragma: no cover - not exercised here
+        raise NotImplementedError
+
+
+@pytest.fixture(scope="module")
+def client():
+    jobs_mod.get_worker = lambda: FakeWorker()
+    with TestClient(app) as c:
+        yield c
+
+
+def _png(color, size=(64, 48)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _wait(client, job_id, timeout=10):
+    t = time.time()
+    while time.time() - t < timeout:
+        j = client.get(f"/api/jobs/{job_id}", headers=WS).json()
+        if j["status"] in ("succeeded", "failed", "cancelled"):
+            return j
+        time.sleep(0.05)
+    raise AssertionError("job timed out")
+
+
+def test_full_flow(client):
+    # create project with a class
+    r = client.post(
+        "/api/projects",
+        json={"name": "Helmets", "classes": [{"name": "hard hat", "prompts": ["safety helmet"]}]},
+        headers=WS,
+    )
+    assert r.status_code == 201, r.text
+    p = r.json()
+    pid = p["id"]
+    assert p["classes"][0]["prompts"] == ["hard hat", "safety helmet"]
+
+    # workspace isolation
+    assert client.get(f"/api/projects/{pid}", headers={"X-Workspace": "someone-else"}).status_code == 404
+
+    # upload 6 images (+1 duplicate, +1 junk)
+    files = [("files", (f"img{i}.png", _png((i * 40, 10, 10)), "image/png")) for i in range(6)]
+    files.append(("files", ("dup.png", _png((0, 10, 10)), "image/png")))
+    files.append(("files", ("junk.png", b"not an image", "image/png")))
+    r = client.post(f"/api/projects/{pid}/images", files=files, headers=WS)
+    assert r.status_code == 201
+    body = r.json()
+    assert len(body["created"]) == 6
+    assert {s["reason"] for s in body["skipped"]} == {"duplicate", "not an image"}
+    img0 = body["created"][0]
+    assert client.get(img0["thumb_url"]).status_code == 200
+
+    # auto-label
+    r = client.post(f"/api/projects/{pid}/label", json={"scope": "new"}, headers=WS)
+    assert r.status_code == 202
+    job = _wait(client, r.json()["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["labelled"] == 6
+    stats = client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]
+    assert stats["by_status"]["auto_accepted"] == 3
+    assert stats["by_status"]["needs_review"] == 3
+
+    # review queue: uncertain images first, then the random audit sample (min 10 -> all 3 here)
+    queue = client.get(f"/api/projects/{pid}/review/queue", headers=WS).json()
+    assert [i["status"] for i in queue] == ["needs_review"] * 3 + ["auto_accepted"] * 3
+    assert all(i["audit"] for i in queue[3:])
+    q = queue[:3]
+    detail = client.get(f"/api/images/{q[0]['id']}", headers=WS).json()
+    assert detail["proposals"] and detail["proposals"][0]["decision"] == "uncertain"
+
+    # threshold preview: lowering accept threshold auto-accepts everything
+    pv = client.get(f"/api/projects/{pid}/threshold-preview", params={"accept": 0.25, "reject": 0.1}, headers=WS).json()
+    assert pv["auto_accepted"] == 6 and pv["needs_review"] == 0
+
+    # human review of every queued image (accept the proposed box)
+    cid = p["classes"][0]["id"]
+    for item in q:
+        d = client.get(f"/api/images/{item['id']}", headers=WS).json()
+        boxes = [{"class_id": cid, **{k: b[k] for k in ("x1", "y1", "x2", "y2")}} for b in d["proposals"]]
+        r = client.put(f"/api/images/{item['id']}/annotations", json={"boxes": boxes}, headers=WS)
+        assert r.status_code == 200 and r.json()["status"] == "reviewed"
+
+    quality = client.get(f"/api/projects/{pid}/quality", headers=WS).json()
+    assert quality["reviewed_images"] >= 3
+    # reviewer kept every suggested box -> suggestions were 100% precise and complete
+    assert quality["reviewed"]["recall"] == pytest.approx(1.0)
+    assert quality["reviewed"]["precision"] == pytest.approx(1.0)
+
+    # settings change re-triages, reviewed images are untouched
+    r = client.patch(
+        f"/api/projects/{pid}", json={"settings": {"accept_threshold": 0.25, "reject_threshold": 0.1}}, headers=WS
+    )
+    st = r.json()["stats"]["by_status"]
+    assert st["reviewed"] == len(q) and st["needs_review"] == 0
+
+    # changing a class prompt makes old votes stale
+    r = client.put(
+        f"/api/projects/{pid}/classes",
+        json=[{"id": cid, "name": "hard hat", "prompts": ["construction helmet"]}],
+        headers=WS,
+    )
+    assert r.json()["stats"]["stale"] > 0
+
+    # dataset export works
+    r = client.get(f"/api/projects/{pid}/export/yolo", headers=WS)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+
+    # cannot start two jobs at once / bad params rejected
+    assert client.post(f"/api/projects/{pid}/label", json={"scope": "bogus"}, headers=WS).status_code == 422
+
+    # delete
+    assert client.delete(f"/api/projects/{pid}", headers=WS).status_code == 204
+    assert client.get(f"/api/projects/{pid}", headers=WS).status_code == 404
+
+
+def test_info(client):
+    r = client.get("/api/info").json()
+    assert "balanced" in r["presets"]
