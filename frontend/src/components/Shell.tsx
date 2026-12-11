@@ -1,0 +1,43 @@
+import { Link, Outlet, useMatch } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+
+import { api } from "../lib/api";
+import { Logo } from "./bits";
+
+export default function Shell() {
+  const m = useMatch("/p/:projectId/*");
+  const projectId = m?.params.projectId;
+  const project = useQuery({ queryKey: ["project", projectId], queryFn: () => api.project(projectId!), enabled: !!projectId });
+  const info = useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 });
+
+  return (
+    <>
+      <header className="topbar">
+        <Link to="/" className="wordmark" aria-label="VisionCraft home">
+          <Logo />
+          VisionCraft
+        </Link>
+        {projectId && project.data && (
+          <>
+            <span className="faint" aria-hidden>
+              /
+            </span>
+            <Link to={`/p/${projectId}`} className="crumb">
+              {project.data.name}
+            </Link>
+          </>
+        )}
+        <span className="spacer" />
+        {info.data && (
+          <span className="small faint" title="Where auto-labeling and training run">
+            {info.data.worker.name === "modal" ? "Serverless GPU" : `Local ${info.data.worker.device ?? ""}`.trim()}
+          </span>
+        )}
+        <a className="btn ghost small" href="https://github.com/divensiyal/visioncraft" target="_blank" rel="noreferrer">
+          Source
+        </a>
+      </header>
+      <Outlet />
+    </>
+  );
+}
