@@ -84,8 +84,11 @@ class LocalStorage(Storage):
 class S3Storage(Storage):
     def __init__(self):
         import boto3  # lazy: only needed in s3 mode
+        from botocore.config import Config
 
         s = get_settings()
+        if not s.s3_bucket:
+            raise RuntimeError("VC_STORAGE=s3 needs VC_S3_BUCKET")
         self.bucket = s.s3_bucket
         self.client = boto3.client(
             "s3",
@@ -93,7 +96,15 @@ class S3Storage(Storage):
             region_name=s.s3_region,
             aws_access_key_id=s.s3_access_key_id or None,
             aws_secret_access_key=s.s3_secret_access_key or None,
+            # Supabase Storage, MinIO and most S3-compatible services need path-style
+            # addressing and SigV4 (also required for presigned URLs).
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 4}),
         )
+
+    def iter_chunks(self, key: str, chunk: int = 1 << 16):
+        """Stream an object (used to proxy model files without loading them in memory)."""
+        body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+        yield from body.iter_chunks(chunk)
 
     def put_bytes(self, key, data, content_type="application/octet-stream"):
         self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)

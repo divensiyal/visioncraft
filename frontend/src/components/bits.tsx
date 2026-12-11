@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Job } from "../lib/api";
 
@@ -75,4 +75,28 @@ export function useInterval(cb: () => void, ms: number | null) {
     const id = setInterval(() => ref.current(), ms);
     return () => clearInterval(id);
   }, [ms]);
+}
+
+/** True once ``loading`` has lasted longer than ``ms`` (free-tier servers sleep when idle). */
+export function useSlow(loading: boolean, ms = 3500) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setSlow(false);
+      return;
+    }
+    const t = setTimeout(() => setSlow(true), ms);
+    return () => clearTimeout(t);
+  }, [loading, ms]);
+  return slow;
+}
+
+export function Waking({ loading }: { loading: boolean }) {
+  const slow = useSlow(loading);
+  if (!loading) return null;
+  return (
+    <p className="muted">
+      {slow ? "Waking up the server. Free hosting sleeps when idle, so the first request can take up to a minute." : "Loading…"}
+    </p>
+  );
 }

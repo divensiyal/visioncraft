@@ -6,6 +6,7 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     plan: free
+    region: singapore            # closest Render region to India
     healthCheckPath: /api/health
     envVars:
       - key: VC_ENV
@@ -14,14 +15,14 @@ services:
         value: modal
       - key: VC_STORAGE
         value: s3
-      - key: VC_DATABASE_URL       # Postgres (Neon / Supabase free tier)
+      - key: VC_DATABASE_URL       # Supabase "Session pooler" connection string (Render has no IPv6)
         sync: false
       - key: VC_S3_BUCKET
         sync: false
       - key: VC_S3_ENDPOINT_URL
         sync: false
-      - key: VC_S3_REGION
-        value: auto
+      - key: VC_S3_REGION          # Supabase project region, e.g. ap-south-1
+        sync: false
       - key: VC_S3_ACCESS_KEY_ID
         sync: false
       - key: VC_S3_SECRET_ACCESS_KEY
@@ -30,5 +31,5 @@ services:
         sync: false
       - key: MODAL_TOKEN_SECRET
         sync: false
-      - key: VC_CORS_ORIGINS       # your Vercel URL
-        sync: false
+      - key: VC_CORS_ORIGINS       # no cookies are used, so any origin is safe; narrow it to your Vercel URL if you like
+        value: "*"

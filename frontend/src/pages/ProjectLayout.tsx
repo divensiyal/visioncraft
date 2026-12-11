@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { NavLink, Outlet, useNavigate, useOutletContext, useParams } from "react-router-dom";
 
-import { JobProgress } from "../components/bits";
+import { JobProgress, Waking } from "../components/bits";
 import { api, type Job, type Project } from "../lib/api";
 
 export interface ProjectCtx {
@@ -59,7 +59,12 @@ export default function ProjectLayout() {
   });
   const cancel = useMutation({ mutationFn: (id: string) => api.cancelJob(id), onSuccess: () => jobs.refetch() });
 
-  if (project.isLoading) return <main className="page muted">Loading…</main>;
+  if (project.isLoading)
+    return (
+      <main className="page">
+        <Waking loading />
+      </main>
+    );
   if (project.isError || !project.data)
     return (
       <main className="page">

@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
+import { useSlow, Waking } from "../components/bits";
 import { api, fileUrl } from "../lib/api";
 
 const EXAMPLES: string[][] = [
@@ -30,6 +31,7 @@ export default function Home() {
     mutationFn: (names: string[]) => api.createProject({ name: titleFrom(names), classes: names.map((n) => ({ name: n, prompts: [] })) }),
     onSuccess: (p) => navigate(`/p/${p.id}`),
   });
+  const slowCreate = useSlow(create.isPending);
 
   const commit = (raw: string) => {
     const parts = raw
@@ -88,7 +90,7 @@ export default function Home() {
         </p>
         <div className="row actions">
           <button className="btn big" disabled={all.length === 0 || create.isPending} onClick={() => create.mutate(all)}>
-            {create.isPending ? "Creating…" : "Start a detector"}
+            {create.isPending ? (slowCreate ? "Waking up the server…" : "Creating…") : "Start a detector"}
           </button>
           <span className="small muted">Try:</span>
           {EXAMPLES.map((ex) => (
@@ -110,7 +112,7 @@ export default function Home() {
 
       <section className="stack" aria-labelledby="your-detectors">
         <h2 id="your-detectors">Your detectors</h2>
-        {projects.isLoading && <p className="muted">Loading…</p>}
+        <Waking loading={projects.isLoading} />
         {projects.isError && <p className="error">Can’t reach the API: {(projects.error as Error).message}</p>}
         {projects.data?.length === 0 && <p className="muted">Nothing here yet. Describe your first detector above.</p>}
         <div className="sheet">

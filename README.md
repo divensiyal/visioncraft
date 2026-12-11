@@ -123,15 +123,13 @@ Tests: `cd backend && pytest -q` (no ML dependencies needed).
 
 | Piece | Service (free tier) |
 |---|---|
-| Frontend | Vercel: root `frontend`, set `VITE_API_URL` to the API URL |
-| API | Render: `render.yaml` blueprint, lightweight `backend/Dockerfile` (512 MB is enough) |
-| GPU worker | Modal: `pip install modal && modal setup && cd backend && modal deploy modal_app.py` |
-| Database | Neon or Supabase Postgres, set `VC_DATABASE_URL` |
-| Storage | Supabase Storage (S3 API) or Cloudflare R2, set `VC_S3_*` |
+| Web app | Vercel (`frontend/`, with `VITE_API_URL` pointing to the API) |
+| API | Render, from the [`render.yaml`](render.yaml) blueprint (lightweight image, 512 MB is enough) |
+| GPU worker | Modal, deployed by a GitHub Action on every push that touches worker code |
+| Database + storage | Supabase Postgres (session pooler) and Supabase Storage (S3 API) |
 
-Set `VC_WORKER=modal`, `VC_STORAGE=s3` and `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` on the API.
-All settings are documented in [`backend/app/config.py`](backend/app/config.py) and
-[`backend/.env.example`](backend/.env.example).
+Step-by-step guide: [docs/DEPLOY.md](docs/DEPLOY.md). All settings are documented in
+[`backend/app/config.py`](backend/app/config.py) and [`backend/.env.example`](backend/.env.example).
 
 ## API
 

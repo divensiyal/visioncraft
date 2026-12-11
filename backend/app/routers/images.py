@@ -5,7 +5,7 @@ import io
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from PIL import Image as PILImage
 from PIL import ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
@@ -258,8 +258,14 @@ def delete_image(img: Image = Depends(get_image), db: Session = Depends(get_db))
 
 
 # ---- file serving (capability URLs: ids are unguessable, no header required) ----------
-def serve_blob(key: str, media_type: str, filename: str | None = None):
+def serve_blob(key: str, media_type: str, filename: str | None = None, proxy: bool = False):
+    """Serve a stored file. In S3 mode, images redirect to a short-lived presigned URL
+    (cheap for the API); ``proxy=True`` streams through the API instead, for files the
+    browser fetches with ``fetch()`` (model weights), so no bucket CORS setup is needed."""
     storage = get_storage()
+    if proxy and hasattr(storage, "iter_chunks"):
+        disp = {"Content-Disposition": f'attachment; filename="{filename}"'} if filename else {}
+        return StreamingResponse(storage.iter_chunks(key), media_type=media_type, headers=disp)
     url = storage.presigned_get(key, 3600)
     if url:
         return RedirectResponse(url, status_code=307)

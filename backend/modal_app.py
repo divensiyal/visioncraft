@@ -69,7 +69,9 @@ def _put(url: str, path: Path) -> None:
             time.sleep(2)
 
 
-@app.function(image=image, gpu="T4", volumes={"/weights": weights}, timeout=1800, max_containers=4)
+@app.function(
+    image=image, gpu="T4", cpu=2.0, memory=4096, volumes={"/weights": weights}, timeout=1800, max_containers=4
+)
 def label_batch(items: list[tuple[str, str]], class_prompts: list[list[str]], preset: str) -> dict:
     import os
 
@@ -91,7 +93,8 @@ def label_batch(items: list[tuple[str, str]], class_prompts: list[list[str]], pr
     return {"votes": votes, "device": "cuda:T4"}
 
 
-@app.function(image=image, gpu="T4", volumes={"/weights": weights}, timeout=4 * 3600)
+# Enough CPU for the data loader to keep the GPU busy.
+@app.function(image=image, gpu="T4", cpu=4.0, memory=8192, volumes={"/weights": weights}, timeout=4 * 3600)
 def train(urls: dict, base: str, epochs: int, imgsz: int, job_id: str) -> dict:
     import os
 

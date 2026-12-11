@@ -165,7 +165,9 @@ def model_file(model_id: str, fname: str, db: Session = Depends(get_db)):
     if m is None or fname not in ("model.onnx", "model.pt"):
         raise HTTPException(404)
     key = m.onnx_key if fname == "model.onnx" else m.pt_key
-    return serve_blob(key, "application/octet-stream", filename=f"visioncraft-{m.id}.{fname.split('.')[-1]}")
+    return serve_blob(
+        key, "application/octet-stream", filename=f"visioncraft-{m.id}.{fname.split('.')[-1]}", proxy=True
+    )
 
 
 @router.post("/models/{model_id}/predict")
