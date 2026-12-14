@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from collections.abc import Callable
@@ -51,7 +52,7 @@ def train_student(
         imgsz=imgsz,
         batch=8 if on_cpu else 16,
         device=device,
-        workers=0 if on_cpu else 4,
+        workers=(min(4, (os.cpu_count() or 1) // 2) if (os.cpu_count() or 1) > 4 else 0) if on_cpu else 4,
         patience=max(10, epochs // 4),
         project=str(out_dir),
         name="run",

@@ -34,7 +34,7 @@ class ModalWorker(Worker):
         storage = get_storage()
         fn = self._fn("label_batch")
         n, done, device = len(task.items), 0, "modal"
-        on_progress(0.01, "starting GPU worker (cold start can take ~30s)")
+        on_progress(0.01, "starting cloud workers (the first run downloads the models)")
         chunks = [task.items[i : i + CHUNK] for i in range(0, n, CHUNK)]
         payloads = [[(iid, storage.presigned_get(key, 3600)) for iid, key in chunk] for chunk in chunks]
         # Fan out: chunks run in parallel containers, results stream back in order.
@@ -62,7 +62,7 @@ class ModalWorker(Worker):
         }
         progress = modal.Dict.from_name("visioncraft-progress", create_if_missing=True)
         call = self._fn("train").spawn(urls, task.base, task.epochs, task.imgsz, task.job_id)
-        on_progress(0.03, "waiting for a GPU")
+        on_progress(0.03, "waiting for a cloud worker")
         while True:
             try:
                 result = call.get(timeout=5)
@@ -80,4 +80,5 @@ class ModalWorker(Worker):
         return result
 
     def describe(self) -> dict:
-        return {"name": self.name, "device": "serverless GPU (Modal)"}
+        gpu = get_settings().modal_gpu
+        return {"name": self.name, "device": f"Modal {gpu} GPU" if gpu else "Modal CPU", "gpu": bool(gpu)}

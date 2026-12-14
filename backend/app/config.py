@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # "modal": dispatch to serverless GPU functions defined in modal_app.py.
     worker: Literal["local", "modal"] = "local"
     modal_app_name: str = "visioncraft-worker"
+    modal_gpu: str = ""  # mirror of the VC_MODAL_GPU the worker was deployed with ("" = CPU)
     device: str = ""  # "" = auto (cuda if available else cpu)
 
     # --- model defaults ---------------------------------------------------------

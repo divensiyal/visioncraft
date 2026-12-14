@@ -48,7 +48,8 @@ export default function LabelStep() {
   const unlabelled = s.by_status.new;
   const remote = info.data?.worker.name === "modal";
   const estimate = (n: number) => {
-    const per = PRESETS.find((p) => p.key === preset)!.secPerImg / (remote ? 8 : 1);
+    // cloud workers run several containers in parallel; GPUs are much faster per image
+    const per = PRESETS.find((p) => p.key === preset)!.secPerImg / (remote ? (info.data?.worker.gpu ? 8 : 3) : 1);
     const sec = n * per;
     return sec < 90 ? `about ${Math.max(5, Math.round(sec / 5) * 5)} s` : `about ${Math.round(sec / 60)} min`;
   };
@@ -154,7 +155,7 @@ export default function LabelStep() {
                 Re-label {s.stale} outdated
               </button>
             )}
-            {unlabelled > 0 && <span className="small muted">{estimate(unlabelled)} on {remote ? "a cloud GPU" : "this server"}</span>}
+            {unlabelled > 0 && <span className="small muted">{estimate(unlabelled)} on {remote ? info.data?.worker.device : "this server"}</span>}
           </div>
           {dirty && <p className="small muted">Save your class changes before labeling.</p>}
           {label.isError && <p className="error">{(label.error as Error).message}</p>}

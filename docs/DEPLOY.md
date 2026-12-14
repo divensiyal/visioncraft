@@ -7,7 +7,7 @@ Browser ──> Vercel (React app)
             Render (FastAPI, 512 MB, no torch) ──> Supabase Postgres  (projects, labels, jobs)
                │                                └> Supabase Storage   (images, models)
                v
-            Modal (T4 GPU, scale-to-zero) ── reads/writes storage through presigned URLs only
+            Modal (CPU or GPU, scale-to-zero) ── reads/writes storage through presigned URLs only
 ```
 
 Total time: about 25 minutes. Every secret goes **straight into the dashboard that needs it**.
@@ -31,7 +31,7 @@ Keep a scratch note open while you go: steps 1 and 2 produce values that step 4 
    - create an **access key**, then note its id as `VC_S3_ACCESS_KEY_ID` and its secret as
      `VC_S3_SECRET_ACCESS_KEY`. The secret is shown only once.
 
-## 2. Modal: serverless GPUs
+## 2. Modal: serverless compute
 
 1. Sign up at modal.com with GitHub. The Starter plan includes monthly free credits.
 2. On **Usage & Billing**, set a **spend limit of $0**: Modal then stops anything that would cost
@@ -41,8 +41,17 @@ Keep a scratch note open while you go: steps 1 and 2 produce values that step 4 
 4. In GitHub, open the repo's **Settings → Secrets and variables → Actions** and add two
    repository secrets with exactly those names and values.
 5. Open the **Actions** tab, select **Deploy GPU worker (Modal)** and click **Run workflow**. The first
-   deploy builds the GPU image and takes a few minutes. When it's green, the `visioncraft-worker`
+   deploy builds the image and takes a few minutes. When it's green, the `visioncraft-worker`
    app appears in your Modal dashboard.
+
+**CPU or GPU?** By default the worker runs on Modal CPU containers, which works on any account.
+Labeling is spread over up to 4 containers, and a quick training run takes roughly 10–20 minutes.
+Modal only allows GPU functions once a payment method is on the account. To switch to a GPU
+(training then takes a few minutes):
+
+- add a card in Modal (keep the $0 spend limit so only free credits are used)
+- in GitHub, add a repository **variable** (not a secret) `VC_MODAL_GPU` = `T4`, and re-run the workflow
+- in Render, add the environment variable `VC_MODAL_GPU` = `T4` so the app shows the right hardware
 
 ## 3. Render: the API
 
@@ -82,6 +91,8 @@ and the GPU worker on Modal (only when the worker code changes).
   app isn't deployed yet (step 2.5).
 - **Auto-labeling fails with `Function not found`**: the GitHub Action hasn't run successfully;
   check its log in the Actions tab.
+- **The Action fails with `Please add a payment method to use T4 GPU functions`**: `VC_MODAL_GPU` is
+  set but the Modal account has no card. Remove the variable to use CPU, or add a card.
 - **Database connection errors**: make sure you used the **Session pooler** URI (host ends in
   `pooler.supabase.com`, port `5432`) and replaced the password placeholder.
 - **`SignatureDoesNotMatch` from storage**: `VC_S3_REGION` must be the project's real region

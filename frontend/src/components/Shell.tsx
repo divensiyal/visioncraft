@@ -30,7 +30,7 @@ export default function Shell() {
         <span className="spacer" />
         {info.data && (
           <span className="small faint" title="Where auto-labeling and training run">
-            {info.data.worker.name === "modal" ? "Serverless GPU" : `Local ${info.data.worker.device ?? ""}`.trim()}
+            {info.data.worker.name === "modal" ? info.data.worker.device : `Local ${info.data.worker.device ?? ""}`.trim()}
           </span>
         )}
         <a className="btn ghost small" href="https://github.com/divensiyal/visioncraft" target="_blank" rel="noreferrer">

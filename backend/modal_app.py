@@ -1,7 +1,11 @@
-"""Serverless GPU worker for VisionCraft.
+"""Serverless worker for VisionCraft (Modal).
 
 Deploy once with:   modal deploy modal_app.py
 Then run the API with VC_WORKER=modal and VC_STORAGE=s3.
+
+Runs on CPU containers by default, which works on any Modal account. Set
+VC_MODAL_GPU=T4 (or A10G, L4, ...) when deploying to use a GPU instead; Modal requires a
+payment method on the account for GPU functions.
 
 Both functions are stateless and talk to storage only through presigned URLs.
 """
@@ -9,6 +13,7 @@ Both functions are stateless and talk to storage only through presigned URLs.
 from __future__ import annotations
 
 import io
+import os
 import time
 import zipfile
 from pathlib import Path
@@ -17,6 +22,13 @@ import modal
 
 APP_NAME = "visioncraft-worker"
 app = modal.App(APP_NAME)
+
+# Read at deploy time. Inside the running container the device is auto-detected,
+# so the code never has to know which hardware it was deployed on.
+GPU = os.environ.get("VC_MODAL_GPU", "").strip() or None
+LABEL_RESOURCES = {"gpu": GPU, "cpu": 2.0 if GPU else 4.0, "memory": 4096}
+# Enough CPU for the data loader to keep a GPU busy, or to train on CPU directly.
+TRAIN_RESOURCES = {"gpu": GPU, "cpu": 4.0 if GPU else 8.0, "memory": 8192}
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -69,19 +81,15 @@ def _put(url: str, path: Path) -> None:
             time.sleep(2)
 
 
-@app.function(
-    image=image, gpu="T4", cpu=2.0, memory=4096, volumes={"/weights": weights}, timeout=1800, max_containers=4
-)
+@app.function(image=image, volumes={"/weights": weights}, timeout=1800, max_containers=4, **LABEL_RESOURCES)
 def label_batch(items: list[tuple[str, str]], class_prompts: list[list[str]], preset: str) -> dict:
-    import os
-
     import numpy as np
     from PIL import Image, ImageOps
 
     from app.core.teachers import YOLOETeacher, label_images
 
     os.chdir("/weights")  # ultralytics downloads weights into the CWD
-    teacher = YOLOETeacher("yoloe-26s-seg.pt", "yoloe-26m-seg.pt", "0")
+    teacher = YOLOETeacher("yoloe-26s-seg.pt", "yoloe-26m-seg.pt")  # device auto-detected
 
     def gen():
         for image_id, url in items:
@@ -90,14 +98,11 @@ def label_batch(items: list[tuple[str, str]], class_prompts: list[list[str]], pr
 
     votes = label_images(teacher, gen(), class_prompts, preset)
     weights.commit()
-    return {"votes": votes, "device": "cuda:T4"}
+    return {"votes": votes, "device": "modal-cpu" if teacher.device == "cpu" else "modal-gpu"}
 
 
-# Enough CPU for the data loader to keep the GPU busy.
-@app.function(image=image, gpu="T4", cpu=4.0, memory=8192, volumes={"/weights": weights}, timeout=4 * 3600)
+@app.function(image=image, volumes={"/weights": weights}, timeout=4 * 3600, **TRAIN_RESOURCES)
 def train(urls: dict, base: str, epochs: int, imgsz: int, job_id: str) -> dict:
-    import os
-
     from app.core.trainer import train_student
 
     os.chdir("/weights")
@@ -115,7 +120,7 @@ def train(urls: dict, base: str, epochs: int, imgsz: int, job_id: str) -> dict:
         progress[job_id] = {"progress": p, "message": msg}
 
     result = train_student(
-        ds / "data.yaml", work / "out", base=base, epochs=epochs, imgsz=imgsz, device="0", on_progress=on_progress
+        ds / "data.yaml", work / "out", base=base, epochs=epochs, imgsz=imgsz, device="", on_progress=on_progress
     )
     _put(urls["pt"], Path(result["pt"]))
     _put(urls["onnx"], Path(result["onnx"]))

@@ -206,7 +206,7 @@ export interface Quality {
 
 export interface Info {
   version: string;
-  worker: { name: string; device?: string; error?: string };
+  worker: { name: string; device?: string; error?: string; gpu?: boolean };
   storage: string;
   presets: Record<string, string>;
   train_budgets: Record<string, number>;
