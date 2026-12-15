@@ -208,10 +208,25 @@ export default function LabelStep() {
             <input type="range" min={0.02} max={0.6} step={0.01} value={reject} onChange={(e) => setReject(Math.min(Number(e.target.value), accept - 0.02))} />
           </label>
           <div className="row between">
-            <span className="small muted num">{preview.data ? `${preview.data.accepted_boxes} boxes would go straight to training` : ""}</span>
-            <button className="btn small" disabled={!changed || applyThresholds.isPending} onClick={() => applyThresholds.mutate()}>
-              Apply
-            </button>
+            <span className="small muted num">
+              {preview.data ? `${preview.data.accepted_boxes} box${preview.data.accepted_boxes === 1 ? "" : "es"} would go straight to training` : ""}
+            </span>
+            {changed && (
+              <span className="row" style={{ gap: "0.4rem" }}>
+                <button
+                  className="btn ghost small"
+                  onClick={() => {
+                    setAccept(project.settings.accept_threshold);
+                    setReject(project.settings.reject_threshold);
+                  }}
+                >
+                  Reset
+                </button>
+                <button className="btn small" disabled={applyThresholds.isPending} onClick={() => applyThresholds.mutate()}>
+                  Apply new thresholds
+                </button>
+              </span>
+            )}
           </div>
         </section>
 
