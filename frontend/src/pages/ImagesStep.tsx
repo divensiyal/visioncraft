@@ -1,9 +1,10 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { GreaseCircle, Progress } from "../components/bits";
 import { api, fileUrl, type ImageItem, type Status } from "../lib/api";
+import { filesFromDrop, framesFromVideo, isImage, isVideo } from "../lib/media";
 import { useProject } from "./ProjectLayout";
 
 const FILTERS: { key: string; label: string }[] = [
@@ -25,14 +26,29 @@ const STATUS_TEXT: Record<Status, string> = {
 
 const PAGE = 120;
 const BATCH = 8;
+const FRAME_CHOICES = [30, 60, 120];
+
+interface UploadState {
+  done: number;
+  total: number;
+  skipped: string[];
+  phase?: string; // e.g. "Taking frames from match.mp4"
+  phaseProgress?: number;
+}
 
 export default function ImagesStep() {
   const { project, refresh } = useProject();
   const qc = useQueryClient();
   const [filter, setFilter] = useState("");
   const [over, setOver] = useState(false);
-  const [upload, setUpload] = useState<{ done: number; total: number; skipped: string[] } | null>(null);
+  const [upload, setUpload] = useState<UploadState | null>(null);
+  const [framesPerVideo, setFramesPerVideo] = useState(60);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // not in React's typings, so set it directly
+    folderInput.current?.setAttribute("webkitdirectory", "");
+  }, []);
 
   const images = useInfiniteQuery({
     queryKey: ["images", project.id, filter],
@@ -44,10 +60,29 @@ export default function ImagesStep() {
   const total = images.data?.pages[0]?.total ?? 0;
 
   async function handleFiles(list: FileList | File[]) {
-    const files = Array.from(list).filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(f.name));
-    if (!files.length) return;
-    const state = { done: 0, total: files.length, skipped: [] as string[] };
+    const all = Array.from(list);
+    const files = all.filter(isImage);
+    const videos = all.filter(isVideo);
+    if (!files.length && !videos.length) return;
+    const state: UploadState = { done: 0, total: files.length, skipped: [] };
     setUpload({ ...state });
+
+    // Videos: cut frames locally, then upload them like photos.
+    for (const v of videos) {
+      state.phase = `Taking frames from ${v.name}`;
+      state.phaseProgress = 0;
+      setUpload({ ...state });
+      try {
+        const frames = await framesFromVideo(v, framesPerVideo, (f) => setUpload({ ...state, phaseProgress: f }));
+        files.push(...frames);
+        state.total = files.length;
+      } catch (e) {
+        state.skipped.push((e as Error).message);
+      }
+    }
+    state.phase = undefined;
+    setUpload({ ...state });
+
     for (let i = 0; i < files.length; i += BATCH) {
       try {
         const r = await api.upload(project.id, files.slice(i, i + BATCH));
@@ -79,30 +114,54 @@ export default function ImagesStep() {
         onDrop={(e) => {
           e.preventDefault();
           setOver(false);
-          void handleFiles(e.dataTransfer.files);
+          void filesFromDrop(e.dataTransfer).then(handleFiles);
         }}
       >
-        <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
-        <p style={{ margin: "0 auto", fontSize: "var(--step-1)", color: "var(--ink)" }}>Drop raw, unlabelled photos here, or click to choose</p>
-        <p className="small" style={{ margin: "0.35rem auto 0" }}>
-          JPG, PNG or WebP. Duplicates are skipped and phone photos are rotated upright automatically. Somewhere between 50 and 500 images of
-          the scenes you care about works well.
+        <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
+        <input ref={folderInput} type="file" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
+        <p style={{ margin: "0 auto", fontSize: "var(--step-1)", color: "var(--ink)" }}>
+          Drop photos, a whole folder, or a video here, or click to choose
         </p>
+        <p className="small" style={{ margin: "0.35rem auto 0" }}>
+          A video is cut into evenly spaced frames right in your browser, so one short clip gives you a full dataset. Duplicates are skipped and
+          phone photos are rotated upright. Somewhere between 50 and 500 images of the scenes you care about works well.
+        </p>
+      </div>
+      <div className="row" style={{ marginTop: "-0.75rem" }}>
+        <button className="btn ghost small" onClick={() => folderInput.current?.click()}>
+          Choose a folder
+        </button>
+        <label className="small muted row" style={{ gap: "0.4rem" }}>
+          Frames per video
+          <select value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))}>
+            {FRAME_CHOICES.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {upload && (
         <div className="panel stack" style={{ gap: "0.5rem" }}>
           <div className="row between">
             <span>
-              Uploaded <span className="num">{upload.done}</span> of <span className="num">{upload.total}</span>
+              {upload.phase ? (
+                upload.phase
+              ) : (
+                <>
+                  Uploaded <span className="num">{upload.done}</span> of <span className="num">{upload.total}</span>
+                </>
+              )}
             </span>
-            {upload.done === upload.total && (
+            {!upload.phase && upload.done === upload.total && upload.total > 0 && (
               <Link className="btn small" to="label">
                 Auto-label them
               </Link>
             )}
           </div>
-          <Progress value={upload.done / upload.total} />
+          <Progress value={upload.phase ? upload.phaseProgress ?? 0 : upload.total ? upload.done / upload.total : 0} />
           {upload.skipped.length > 0 && (
             <details className="small muted">
               <summary>{upload.skipped.length} skipped</summary>
