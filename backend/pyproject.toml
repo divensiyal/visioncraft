@@ -1,6 +1,6 @@
 [project]
 name = "visioncraft"
-version = "0.1.0"
+version = "0.2.0"
 description = "Describe what to detect, drop in raw images, get a deployable object detector."
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-or-later" }
