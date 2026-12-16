@@ -9,5 +9,5 @@ pillow>=10.4
 numpy>=1.26
 onnxruntime>=1.19
 httpx>=0.27
-boto3>=1.34          # S3-compatible storage (Supabase / R2 / MinIO)
+boto3>=1.36          # S3-compatible storage (Supabase / R2 / MinIO)
 psycopg[binary]>=3.2 # Postgres in production

@@ -60,3 +60,34 @@ def test_s3_requires_bucket(monkeypatch):
             S3Storage()
     finally:
         config.get_settings.cache_clear()
+
+
+def test_delete_falls_back_when_bulk_delete_is_rejected(s3_settings):
+    """Supabase Storage rejects DeleteObjects (checksum headers); single deletes must take over."""
+    from botocore.exceptions import ClientError
+
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="vc-test")
+        from app.storage import S3Storage
+
+        st = S3Storage()
+        for i in range(25):
+            st.put_bytes(f"projects/p2/images/{i}.jpg", b"x")
+
+        def reject(**_):
+            raise ClientError(
+                {"Error": {"Code": "InvalidRequest", "Message": "checksum not supported"}}, "DeleteObjects"
+            )
+
+        st.client.delete_objects = reject
+        st.delete_prefix("projects/p2/")
+        assert not any(st.exists(f"projects/p2/images/{i}.jpg") for i in range(25))
+
+
+def test_client_sends_checksums_only_when_required(s3_settings):
+    with mock_aws():
+        from app.storage import S3Storage
+
+        cfg = S3Storage().client.meta.config
+        assert cfg.request_checksum_calculation == "when_required"
+        assert cfg.response_checksum_validation == "when_required"

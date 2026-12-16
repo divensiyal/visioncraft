@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -11,7 +11,7 @@ from ..db import get_db
 from ..deps import get_project, workspace
 from ..models import DEFAULT_PROJECT_SETTINGS, Image, LabelClass, Project
 from ..services import preview_thresholds, project_settings, project_stats, quality_report, retriage_project
-from ..storage import get_storage
+from ..storage import safe_delete_prefix
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -168,10 +168,18 @@ def put_classes(body: list[ClassIn], p: Project = Depends(get_project), db: Sess
 
 
 @router.delete("/{project_id}", status_code=204)
-def delete_project(p: Project = Depends(get_project), db: Session = Depends(get_db)):
-    get_storage().delete_prefix(f"projects/{p.id}")
+def delete_project(background: BackgroundTasks, p: Project = Depends(get_project), db: Session = Depends(get_db)):
+    """Remove the project from the database right away; its files are cleaned up after
+    the response is sent (a slow or failing storage service can't block the delete)."""
+    from .. import jobs
+
+    for j in p.jobs:
+        if j.status in ("queued", "running"):
+            jobs.request_cancel(j.id)
+    prefix = f"projects/{p.id}"
     db.delete(p)
     db.commit()
+    background.add_task(safe_delete_prefix, prefix)
 
 
 @router.get("/{project_id}/threshold-preview")

@@ -18,7 +18,7 @@ from ..db import get_db
 from ..deps import get_model, get_project, workspace
 from ..models import Job, Project, TrainedModel
 from ..services import build_dataset, zip_dir
-from ..storage import get_storage
+from ..storage import get_storage, safe_delete_prefix
 from .images import serve_blob
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -153,10 +153,11 @@ def get_model_info(m: TrainedModel = Depends(get_model)):
 
 
 @router.delete("/models/{model_id}", status_code=204)
-def delete_model(m: TrainedModel = Depends(get_model), db: Session = Depends(get_db)):
-    get_storage().delete_prefix(f"projects/{m.project_id}/models/{m.id}")
+def delete_model(background: BackgroundTasks, m: TrainedModel = Depends(get_model), db: Session = Depends(get_db)):
+    prefix = f"projects/{m.project_id}/models/{m.id}"
     db.delete(m)
     db.commit()
+    background.add_task(safe_delete_prefix, prefix)
 
 
 @router.get("/files/models/{model_id}/{fname}", include_in_schema=False)

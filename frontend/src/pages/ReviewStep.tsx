@@ -208,7 +208,9 @@ export default function ReviewStep() {
             </div>
 
             <div className="box-list" aria-label="Boxes">
-              {sortedBoxes.length === 0 && <p className="small muted">No boxes. Drag on the image to draw one, or save if it’s truly empty.</p>}
+              {sortedBoxes.length === 0 && (
+                <p className="small muted">No boxes. Drag on the image to draw one for each object, or save if there’s truly nothing to find.</p>
+              )}
               {sortedBoxes.map((b) => {
                 const c = classes.find((x) => x.id === b.class_id);
                 return (
@@ -272,7 +274,9 @@ export default function ReviewStep() {
           <div className="panel">
             <div className="keys">
               <kbd>drag</kbd>
-              <span>draw a box (empty area) or move one</span>
+              <span>draw a new box, anywhere (also inside another box)</span>
+              <kbd>edge</kbd>
+              <span>click a box’s edge to select it, then drag to move</span>
               <kbd>1–9</kbd>
               <span>set class</span>
               <kbd>Y</kbd>

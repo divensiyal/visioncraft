@@ -180,6 +180,14 @@ a {
   color: var(--grease);
   border-color: transparent;
 }
+.btn.danger-solid {
+  background: var(--grease);
+  border-color: var(--grease);
+  color: #fff;
+}
+.btn.danger-solid:hover {
+  background: #b92f22;
+}
 .btn.big {
   font-size: var(--step-1);
   padding: 0.8rem 1.4rem;
@@ -421,6 +429,40 @@ label.field {
   background: color-mix(in srgb, var(--mount) 55%, transparent);
   cursor: pointer;
 }
+.upload-area {
+  cursor: default;
+  text-align: left;
+  padding: 1.5rem;
+}
+.upload-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+@media (max-width: 760px) {
+  .upload-options {
+    grid-template-columns: 1fr;
+  }
+}
+.upload-option {
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+  justify-items: start;
+}
+.upload-option p {
+  margin: 0;
+}
+.inline-select {
+  padding: 0.05rem 0.3rem;
+  font-size: inherit;
+}
+.drop-hint {
+  max-width: none;
+  margin: 1.25rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--rule);
+}
 .dropzone.over {
   border-color: var(--loupe);
   background: var(--loupe-soft);
@@ -646,6 +688,18 @@ label.field {
   fill: transparent;
   stroke-width: 2.2;
   vector-effect: non-scaling-stroke;
+  cursor: move;
+  pointer-events: stroke; /* inside an unselected box you can still draw */
+}
+.bx.selected rect.body {
+  pointer-events: all;
+}
+.bx rect.hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12; /* generous invisible edge, easy to grab */
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
   cursor: move;
 }
 .bx.uncertain rect.body {

@@ -43,7 +43,8 @@ export default function ImagesStep() {
   const [over, setOver] = useState(false);
   const [upload, setUpload] = useState<UploadState | null>(null);
   const [framesPerVideo, setFramesPerVideo] = useState(60);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const videoInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // not in React's typings, so set it directly
@@ -58,6 +59,8 @@ export default function ImagesStep() {
   });
   const items: ImageItem[] = images.data?.pages.flatMap((p) => p.items) ?? [];
   const total = images.data?.pages[0]?.total ?? 0;
+
+  const busy = !!upload && (upload.phase !== undefined || upload.done < upload.total);
 
   async function handleFiles(list: FileList | File[]) {
     const all = Array.from(list);
@@ -100,12 +103,9 @@ export default function ImagesStep() {
 
   return (
     <div className="stack" style={{ gap: "1.5rem" }}>
-      <div
-        className={`dropzone ${over ? "over" : ""}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => fileInput.current?.click()}
-        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInput.current?.click()}
+      <section
+        className={`dropzone upload-area ${over ? "over" : ""}`}
+        aria-label="Add images"
         onDragOver={(e) => {
           e.preventDefault();
           setOver(true);
@@ -117,31 +117,50 @@ export default function ImagesStep() {
           void filesFromDrop(e.dataTransfer).then(handleFiles);
         }}
       >
-        <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
+        <input ref={photoInput} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
+        <input ref={videoInput} type="file" accept="video/*" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
         <input ref={folderInput} type="file" multiple hidden onChange={(e) => e.target.files && handleFiles(e.target.files)} />
-        <p style={{ margin: "0 auto", fontSize: "var(--step-1)", color: "var(--ink)" }}>
-          Drop photos, a whole folder, or a video here, or click to choose
+
+        <div className="upload-options">
+          <div className="upload-option">
+            <button className="btn" onClick={() => photoInput.current?.click()} disabled={busy}>
+              Upload photos
+            </button>
+            <p className="small muted">Pick as many as you like: press Ctrl+A (Cmd+A on Mac) in the file window to select them all.</p>
+          </div>
+          <div className="upload-option">
+            <button className="btn secondary" onClick={() => folderInput.current?.click()} disabled={busy}>
+              Upload a folder
+            </button>
+            <p className="small muted">Adds every photo inside a folder, including its subfolders.</p>
+          </div>
+          <div className="upload-option">
+            <button className="btn secondary" onClick={() => videoInput.current?.click()} disabled={busy}>
+              Upload a video
+            </button>
+            <p className="small muted">
+              Turned into{" "}
+              <select
+                aria-label="Photos to take from each video"
+                value={framesPerVideo}
+                onChange={(e) => setFramesPerVideo(Number(e.target.value))}
+                className="inline-select"
+              >
+                {FRAME_CHOICES.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>{" "}
+              photos, spread evenly through the clip. MP4 works best.
+            </p>
+          </div>
+        </div>
+        <p className="small muted drop-hint">
+          Or drag photos, a folder or a video onto this box. Duplicates are skipped and phone photos are turned upright. Aim for 50 to 500
+          images of the scenes you care about.
         </p>
-        <p className="small" style={{ margin: "0.35rem auto 0" }}>
-          A video is cut into evenly spaced frames right in your browser, so one short clip gives you a full dataset. Duplicates are skipped and
-          phone photos are rotated upright. Somewhere between 50 and 500 images of the scenes you care about works well.
-        </p>
-      </div>
-      <div className="row" style={{ marginTop: "-0.75rem" }}>
-        <button className="btn ghost small" onClick={() => folderInput.current?.click()}>
-          Choose a folder
-        </button>
-        <label className="small muted row" style={{ gap: "0.4rem" }}>
-          Frames per video
-          <select value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))}>
-            {FRAME_CHOICES.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      </section>
 
       {upload && (
         <div className="panel stack" style={{ gap: "0.5rem" }}>

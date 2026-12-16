@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { pct } from "../components/bits";
+import { LastRunFailed, pct } from "../components/bits";
 import { api, type EvalMetrics, type TrainedModel } from "../lib/api";
 import { useProject } from "./ProjectLayout";
 
@@ -17,7 +17,7 @@ const SIZES = [
 ];
 
 export default function TrainStep() {
-  const { project, activeJob, refresh } = useProject();
+  const { project, activeJob, lastJobs, refresh } = useProject();
   const s = project.stats!;
   const [budget, setBudget] = useState("standard");
   const [base, setBase] = useState("yolo26n.pt");
@@ -30,6 +30,7 @@ export default function TrainStep() {
 
   return (
     <div className="stack" style={{ gap: "2rem" }}>
+      {!activeJob && <LastRunFailed jobs={lastJobs} kind="train" onRetry={() => train.mutate()} retrying={train.isPending} />}
       <div className="two-col">
         <section className="panel stack">
           <h3>Train a fast model from your labels</h3>
@@ -140,6 +141,7 @@ function Row({ name, m, latency, size, strong }: { name: string; m?: EvalMetrics
 }
 
 function ModelReport({ m, onDelete }: { m: TrainedModel; onDelete: () => void }) {
+  const [confirming, setConfirming] = useState(false);
   const r = m.report;
   const t = r.teacher;
   const speedup = t && r.student.latency_ms_cpu ? t.latency_ms_total / r.student.latency_ms_cpu : undefined;
@@ -158,9 +160,20 @@ function ModelReport({ m, onDelete }: { m: TrainedModel; onDelete: () => void })
           <Link className="btn small" to={`../deploy?model=${m.id}`}>
             Try it
           </Link>
-          <button className="btn danger small" onClick={() => confirm("Delete this model?") && onDelete()}>
-            Delete
-          </button>
+          {confirming ? (
+            <>
+              <button className="btn danger-solid small" onClick={onDelete}>
+                Yes, delete
+              </button>
+              <button className="btn ghost small" onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button className="btn danger small" onClick={() => setConfirming(true)}>
+              Delete
+            </button>
+          )}
         </div>
       </div>
 

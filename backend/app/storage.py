@@ -97,8 +97,16 @@ class S3Storage(Storage):
             aws_access_key_id=s.s3_access_key_id or None,
             aws_secret_access_key=s.s3_secret_access_key or None,
             # Supabase Storage, MinIO and most S3-compatible services need path-style
-            # addressing and SigV4 (also required for presigned URLs).
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 4}),
+            # addressing and SigV4 (also required for presigned URLs). They also reject the
+            # CRC32 checksum headers newer boto3 versions add by default, so only send
+            # checksums when an operation strictly requires one.
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                retries={"max_attempts": 4},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
         )
 
     def iter_chunks(self, key: str, chunk: int = 1 << 16):
@@ -121,11 +129,23 @@ class S3Storage(Storage):
         return dest
 
     def delete_prefix(self, prefix):
+        keys = []
         paginator = self.client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
-            objs = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-            if objs:
-                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": objs})
+            keys.extend(o["Key"] for o in page.get("Contents", []))
+        if not keys:
+            return
+        try:
+            for i in range(0, len(keys), 1000):
+                chunk = [{"Key": k} for k in keys[i : i + 1000]]
+                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": chunk, "Quiet": True})
+        except Exception:  # noqa: BLE001
+            # Multi-object delete needs a request checksum that several S3-compatible
+            # services (Supabase Storage among them) reject. Single deletes need none.
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda k: self.client.delete_object(Bucket=self.bucket, Key=k), keys))
 
     def exists(self, key):
         try:
@@ -143,6 +163,16 @@ class S3Storage(Storage):
         return self.client.generate_presigned_url(
             "put_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires
         )
+
+
+def safe_delete_prefix(prefix: str) -> None:
+    """Best-effort cleanup: a failed delete must never fail the action around it."""
+    import logging
+
+    try:
+        get_storage().delete_prefix(prefix)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("visioncraft.storage").exception("could not delete %s", prefix)
 
 
 @lru_cache

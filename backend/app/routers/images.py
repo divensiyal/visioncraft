@@ -4,7 +4,7 @@ import hashlib
 import io
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from PIL import Image as PILImage
 from PIL import ImageOps, UnidentifiedImageError
@@ -17,7 +17,7 @@ from ..db import get_db
 from ..deps import get_image, get_project
 from ..models import Annotation, Image, Project
 from ..services import consensus_for, project_settings, remap_votes, review_queue
-from ..storage import get_storage
+from ..storage import get_storage, safe_delete_prefix
 
 router = APIRouter(prefix="/api", tags=["images"])
 
@@ -249,12 +249,12 @@ def set_status(body: StatusIn, img: Image = Depends(get_image), db: Session = De
 
 
 @router.delete("/images/{image_id}", status_code=204)
-def delete_image(img: Image = Depends(get_image), db: Session = Depends(get_db)):
-    storage = get_storage()
-    storage.delete_prefix(img.storage_key)
-    storage.delete_prefix(img.thumb_key)
+def delete_image(background: BackgroundTasks, img: Image = Depends(get_image), db: Session = Depends(get_db)):
+    keys = (img.storage_key, img.thumb_key)
     db.delete(img)
     db.commit()
+    for k in keys:
+        background.add_task(safe_delete_prefix, k)
 
 
 # ---- file serving (capability URLs: ids are unguessable, no header required) ----------

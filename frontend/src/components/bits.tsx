@@ -100,3 +100,23 @@ export function Waking({ loading }: { loading: boolean }) {
     </p>
   );
 }
+
+/** Shows the most recent run of ``kind`` if it failed, so errors never vanish silently. */
+export function LastRunFailed({ jobs, kind, onRetry, retrying }: { jobs: Job[]; kind: Job["kind"]; onRetry?: () => void; retrying?: boolean }) {
+  const last = jobs.find((j) => j.kind === kind);
+  if (!last || last.status !== "failed") return null;
+  const what = kind === "train" ? "training run" : "auto-labeling run";
+  return (
+    <div className="error stack" style={{ gap: "0.5rem" }} role="alert">
+      <strong>The last {what} failed.</strong>
+      <span className="small" style={{ wordBreak: "break-word" }}>
+        {last.error ?? "No error message was recorded."}
+      </span>
+      {onRetry && (
+        <button className="btn small" style={{ justifySelf: "start" }} disabled={retrying} onClick={onRetry}>
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}

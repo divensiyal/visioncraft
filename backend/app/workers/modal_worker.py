@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ..config import get_settings
 from ..services import zip_dir
-from ..storage import get_storage
+from ..storage import get_storage, safe_delete_prefix
 from .base import LabelTask, ProgressFn, TrainTask, VotesFn, Worker
 
 CHUNK = 48
@@ -76,7 +76,7 @@ class ModalWorker(Worker):
             dest = task.out_dir / f"model.{kind}"
             storage.download_to(f"{prefix}/model.{kind}", dest)
             result[kind] = str(dest)
-        storage.delete_prefix(prefix)
+        safe_delete_prefix(prefix)  # temp files; never fail a finished training run over cleanup
         return result
 
     def describe(self) -> dict:

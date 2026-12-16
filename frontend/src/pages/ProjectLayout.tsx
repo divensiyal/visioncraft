@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
-import { NavLink, Outlet, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useNavigate, useOutletContext, useParams } from "react-router-dom";
 
 import { JobProgress, Waking } from "../components/bits";
 import { api, type Job, type Project } from "../lib/api";
@@ -58,6 +58,7 @@ export default function ProjectLayout() {
     },
   });
   const cancel = useMutation({ mutationFn: (id: string) => api.cancelJob(id), onSuccess: () => jobs.refetch() });
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (project.isLoading)
     return (
@@ -116,17 +117,30 @@ export default function ProjectLayout() {
             {p.name}
           </h1>
           <p className="muted">
-            Detects {p.classes.map((c) => c.name).join(", ") || "nothing yet"}
+            Finds {p.classes.map((c) => c.name).join(", ") || "nothing yet"}.{" "}
+            <Link to="label" className="small">
+              Add or change what it finds
+            </Link>
           </p>
         </div>
-        <button
-          className="btn danger small"
-          onClick={() => {
-            if (confirm(`Delete “${p.name}” with all its images and models? This can’t be undone.`)) remove.mutate();
-          }}
-        >
-          Delete detector
-        </button>
+        <div className="stack" style={{ gap: "0.4rem", justifyItems: "end" }}>
+          {confirmDelete ? (
+            <div className="row" style={{ gap: "0.5rem" }}>
+              <span className="small">Delete all images, labels and models?</span>
+              <button className="btn danger-solid small" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                {remove.isPending ? "Deleting…" : "Yes, delete"}
+              </button>
+              <button className="btn ghost small" onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button className="btn danger small" onClick={() => setConfirmDelete(true)}>
+              Delete detector
+            </button>
+          )}
+          {remove.isError && <p className="error small">Couldn’t delete: {(remove.error as Error).message}</p>}
+        </div>
       </div>
 
       <nav className="pipeline" aria-label="Pipeline">

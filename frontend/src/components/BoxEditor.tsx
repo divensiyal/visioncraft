@@ -146,7 +146,10 @@ export default function BoxEditor({
           return (
             <g key={b.key} className={`bx ${b.kind === "suggested" ? "uncertain" : ""} ${sel ? "selected" : ""}`}>
               <rect className="fill" x={x} y={y} width={w} height={h} fill={c} opacity={sel ? 0.16 : 0.06} />
+              {/* Only a box's edge grabs it (inside stays free for drawing more boxes);
+                  once selected, its whole area can be dragged to move it. */}
               <rect className="body" x={x} y={y} width={w} height={h} stroke={c} onPointerDown={(e) => onDown(e, { key: b.key })} />
+              <rect className="hit" x={x} y={y} width={w} height={h} onPointerDown={(e) => onDown(e, { key: b.key })} />
               {(sel || b.kind === "suggested") && (
                 <text x={x + 3} y={Math.max(y - 5, hs * 2.2)} fill={c} fontSize={hs * 2.6} fontWeight={650} style={{ pointerEvents: "none", paintOrder: "stroke" }} stroke="white" strokeWidth={hs * 0.5}>
                   {name(b.class_id)}

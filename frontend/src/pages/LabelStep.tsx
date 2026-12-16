@@ -3,7 +3,7 @@ import { Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { pct } from "../components/bits";
+import { LastRunFailed, pct } from "../components/bits";
 import { api, type ClassInput, type ProjectSettings } from "../lib/api";
 import { useProject } from "./ProjectLayout";
 
@@ -91,14 +91,17 @@ export default function LabelStep() {
   const sum = Math.max(auto + review + checked, 1);
 
   return (
+    <div className="stack" style={{ gap: "1.5rem" }}>
+    {!activeJob && <LastRunFailed jobs={lastJobs} kind="label" onRetry={() => label.mutate("new")} retrying={label.isPending} />}
     <div className="two-col">
       <div className="stack" style={{ gap: "1.5rem" }}>
         <section className="panel stack">
           <div>
             <h3>What to find</h3>
             <p className="small muted">
-              Each extra phrasing becomes another independent vote. When the models find an object under several names, its label is more
-              trustworthy.
+              One row per kind of thing. It only finds what’s listed here, so to also find players, add a class called “player”. In
+              “also called”, add other names for the same thing (like “soccer ball” for football): each name is an extra vote, which makes
+              the labels more trustworthy.
             </p>
           </div>
           {classes.map((c, i) => (
@@ -272,6 +275,7 @@ export default function LabelStep() {
           )}
         </section>
       </div>
+    </div>
     </div>
   );
 }

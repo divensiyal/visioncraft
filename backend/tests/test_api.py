@@ -157,3 +157,19 @@ def test_full_flow(client):
 def test_info(client):
     r = client.get("/api/info").json()
     assert "balanced" in r["presets"]
+
+
+def test_delete_project_survives_storage_failure(client, monkeypatch):
+    """Deleting a detector must work even if the storage service misbehaves."""
+    from app import storage as storage_mod
+
+    r = client.post("/api/projects", json={"name": "To delete", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    client.post(f"/api/projects/{pid}/images", files=[("files", ("a.png", _png((1, 2, 3)), "image/png"))], headers=WS)
+
+    def boom(prefix):
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(storage_mod.get_storage(), "delete_prefix", boom)
+    assert client.delete(f"/api/projects/{pid}", headers=WS).status_code == 204
+    assert client.get(f"/api/projects/{pid}", headers=WS).status_code == 404
