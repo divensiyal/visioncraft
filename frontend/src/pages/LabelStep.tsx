@@ -91,17 +91,16 @@ export default function LabelStep() {
   const sum = Math.max(auto + review + checked, 1);
 
   return (
-    <div className="stack" style={{ gap: "1.5rem" }}>
-    {!activeJob && <LastRunFailed jobs={lastJobs} kind="label" onRetry={() => label.mutate("new")} retrying={label.isPending} />}
-    <div className="two-col">
+    <div className="stack" style={{ gap: "1.25rem" }}>
+      {!activeJob && <LastRunFailed jobs={lastJobs} kind="label" onRetry={() => label.mutate("new")} retrying={label.isPending} />}
+      <div className="two-col">
       <div className="stack" style={{ gap: "1.5rem" }}>
         <section className="panel stack">
-          <div>
+          <div className="stack" style={{ gap: "0.2rem" }}>
             <h3>What to find</h3>
             <p className="small muted">
-              One row per kind of thing. It only finds what’s listed here, so to also find players, add a class called “player”. In
-              “also called”, add other names for the same thing (like “soccer ball” for football): each name is an extra vote, which makes
-              the labels more trustworthy.
+              One row per kind of object. Other names for the same thing (like “soccer ball”) each add a vote, which makes labels more
+              trustworthy.
             </p>
           </div>
           {classes.map((c, i) => (
@@ -172,12 +171,9 @@ export default function LabelStep() {
 
       <div className="stack" style={{ gap: "1.5rem" }}>
         <section className="panel stack">
-          <div>
+          <div className="stack" style={{ gap: "0.2rem" }}>
             <h3>Which labels to trust</h3>
-            <p className="small muted">
-              Every box gets a confidence from how many voters found it and how tightly their boxes agree. Confident boxes go straight to
-              training, doubtful ones come to you, weak ones are dropped. Drag to see the trade-off before applying.
-            </p>
+            <p className="small muted">Confident boxes go straight to training, doubtful ones come to you, weak ones are dropped.</p>
           </div>
           <div className="triage-bar" aria-label="Image triage">
             {auto > 0 && (
@@ -245,14 +241,14 @@ export default function LabelStep() {
                 </span>
               </div>
               <p className="small muted">
-                They found {pct(quality.data.audit.recall)} of the objects you marked in those images. Spot-checks are a random sample of
-                auto-accepted images, so this is an unbiased estimate for the ones nobody looks at.
+                They found {pct(quality.data.audit.recall)} of the objects you marked. Spot-checks are random, so this holds for the images
+                nobody looks at too.
               </p>
             </>
           ) : (
             <p className="muted small">
-              Check a few images in <Link to="../review">Review</Link>. A random sample of auto-accepted images is mixed into the queue so
-              VisionCraft can estimate how accurate the unchecked labels are.
+              Check a few images in <Link to="../review">Review</Link> to see an estimate here. A random sample of auto-accepted images is
+              mixed into the queue for this.
             </p>
           )}
           {quality.data?.reviewed && (
@@ -275,7 +271,7 @@ export default function LabelStep() {
           )}
         </section>
       </div>
-    </div>
+      </div>
     </div>
   );
 }

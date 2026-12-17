@@ -173,3 +173,76 @@ def test_delete_project_survives_storage_failure(client, monkeypatch):
     monkeypatch.setattr(storage_mod.get_storage(), "delete_prefix", boom)
     assert client.delete(f"/api/projects/{pid}", headers=WS).status_code == 204
     assert client.get(f"/api/projects/{pid}", headers=WS).status_code == 404
+
+
+def test_delete_images(client):
+    r = client.post("/api/projects", json={"name": "Cleanup", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    files = [("files", (f"c{i}.png", _png((i * 30, 200, 9)), "image/png")) for i in range(5)]
+    created = client.post(f"/api/projects/{pid}/images", files=files, headers=WS).json()["created"]
+    ids = [c["id"] for c in created]
+
+    # ids endpoint powers "select all"
+    assert sorted(client.get(f"/api/projects/{pid}/images/ids", headers=WS).json()) == sorted(ids)
+    assert client.get(f"/api/projects/{pid}/images/ids", params={"status": "reviewed"}, headers=WS).json() == []
+
+    # another workspace can't delete them
+    r = client.post(f"/api/projects/{pid}/images/delete", json={"ids": ids}, headers={"X-Workspace": "someone-else"})
+    assert r.status_code == 404
+
+    # bulk delete: unknown ids are ignored, files go too
+    r = client.post(f"/api/projects/{pid}/images/delete", json={"ids": ids[:3] + ["nope"]}, headers=WS)
+    assert r.status_code == 200 and r.json() == {"deleted": 3}
+    assert client.get(f"/api/files/images/{ids[0]}").status_code == 404
+    assert client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]["total"] == 2
+
+    # single delete
+    assert client.delete(f"/api/images/{ids[3]}", headers=WS).status_code == 204
+    assert client.get(f"/api/images/{ids[3]}", headers=WS).status_code == 404
+    left = client.get(f"/api/projects/{pid}/images", headers=WS).json()
+    assert [i["id"] for i in left["items"]] == [ids[4]]
+
+    # a deleted image can be uploaded again (it is no longer a duplicate)
+    again = client.post(f"/api/projects/{pid}/images", files=files[:1], headers=WS).json()
+    assert len(again["created"]) == 1
+
+    assert client.post(f"/api/projects/{pid}/images/delete", json={"ids": []}, headers=WS).status_code == 422
+
+
+def test_cannot_delete_images_while_a_job_runs(client):
+    from app.db import SessionLocal
+    from app.models import Job
+
+    r = client.post("/api/projects", json={"name": "Busy", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    img = client.post(
+        f"/api/projects/{pid}/images", files=[("files", ("b.png", _png((5, 6, 7)), "image/png"))], headers=WS
+    ).json()["created"][0]
+    with SessionLocal() as db:
+        db.add(Job(project_id=pid, kind="label", status="running"))
+        db.commit()
+    r = client.post(f"/api/projects/{pid}/images/delete", json={"ids": [img["id"]]}, headers=WS)
+    assert r.status_code == 409 and "auto-labeling" in r.json()["detail"]
+    assert client.delete(f"/api/images/{img['id']}", headers=WS).status_code == 409
+
+
+def test_image_redirects_are_cacheable(client, monkeypatch):
+    """In S3 mode images redirect to a presigned URL; the redirect must be cacheable so the
+    browser doesn't hit the API and re-download every thumbnail on each visit."""
+    from app.routers import images as images_mod
+
+    class Signed:
+        def presigned_get(self, key, expires=3600):
+            return f"https://bucket.example/{key}?sig=1"
+
+    r = client.post("/api/projects", json={"name": "Cache", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    img = client.post(
+        f"/api/projects/{pid}/images", files=[("files", ("k.png", _png((9, 9, 9)), "image/png"))], headers=WS
+    ).json()["created"][0]
+    monkeypatch.setattr(images_mod, "get_storage", lambda: Signed())
+    r = client.get(img["thumb_url"], follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"].startswith("https://bucket.example/")
+    max_age = int(r.headers["cache-control"].split("max-age=")[1])
+    assert 0 < max_age < images_mod.PRESIGN_SECONDS

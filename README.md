@@ -138,6 +138,7 @@ Interactive docs at `/docs` once the API is running. The main endpoints:
 ```
 POST /api/projects                          create with classes + prompts
 POST /api/projects/{id}/images              upload (multipart, many files)
+POST /api/projects/{id}/images/delete       delete images {ids}, labels and files included
 POST /api/projects/{id}/label               start auto-labeling job {scope, preset}
 GET  /api/projects/{id}/threshold-preview   live triage preview for new thresholds
 GET  /api/projects/{id}/review/queue        most uncertain first, then audit sample

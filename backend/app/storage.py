@@ -30,6 +30,11 @@ class Storage(ABC):
     @abstractmethod
     def exists(self, key: str) -> bool: ...
 
+    def delete_keys(self, keys: list[str]) -> None:
+        """Delete exact keys (no prefix listing). Backends override this with a batch call."""
+        for k in keys:
+            self.delete_prefix(k)
+
     def presigned_get(self, key: str, expires: int = 3600) -> str | None:
         """URL a remote worker can GET. ``None`` when the backend has no URLs."""
         return None
@@ -76,6 +81,10 @@ class LocalStorage(Storage):
 
     def exists(self, key):
         return self._path(key).exists()
+
+    def delete_keys(self, keys):
+        for k in keys:
+            self._path(k).unlink(missing_ok=True)
 
     def local_path(self, key: str) -> Path:
         return self._path(key)
@@ -133,6 +142,10 @@ class S3Storage(Storage):
         paginator = self.client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
             keys.extend(o["Key"] for o in page.get("Contents", []))
+        self.delete_keys(keys)
+
+    def delete_keys(self, keys):
+        keys = list(keys)
         if not keys:
             return
         try:
@@ -173,6 +186,16 @@ def safe_delete_prefix(prefix: str) -> None:
         get_storage().delete_prefix(prefix)
     except Exception:  # noqa: BLE001
         logging.getLogger("visioncraft.storage").exception("could not delete %s", prefix)
+
+
+def safe_delete_keys(keys: list[str]) -> None:
+    """Best-effort removal of exact keys (e.g. the files of deleted images)."""
+    import logging
+
+    try:
+        get_storage().delete_keys(keys)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("visioncraft.storage").exception("could not delete %d files", len(keys))
 
 
 @lru_cache
