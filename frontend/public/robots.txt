@@ -1,0 +1,7 @@
+# Detector pages (/p/...) belong to one person's private workspace, so only the
+# home page is worth indexing.
+User-agent: *
+Allow: /
+Disallow: /p/
+
+Sitemap: https://visioncraft-bay.vercel.app/sitemap.xml

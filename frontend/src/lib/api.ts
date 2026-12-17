@@ -5,7 +5,7 @@ export const API_BASE: string = (import.meta.env.VITE_API_URL as string | undefi
 /** Anonymous per-browser workspace id: keeps your projects separate from other
  * visitors of a public deployment. It is isolation, not authentication. */
 export function workspaceId(): string {
-  const key = "vc.workspace";
+  const key = WS_KEY;
   let id = "";
   try {
     id = localStorage.getItem(key) ?? "";
@@ -17,6 +17,42 @@ export function workspaceId(): string {
     id = "public";
   }
   return id;
+}
+
+const WS_KEY = "vc.workspace";
+const WS_RE = /^[A-Za-z0-9_-]{6,64}$/;
+
+/** A link that opens ``path`` in this same workspace on another device (e.g. your phone).
+ * The id travels in the #fragment, which browsers never send to any server. */
+export function workspaceLink(path = "/"): string {
+  return `${window.location.origin}${path}#ws=${workspaceId()}`;
+}
+
+/** If the page was opened from a workspace link, switch this browser to that workspace.
+ * Returns the id it replaced (so the switch can be undone), or null if nothing changed. */
+export function adoptWorkspaceFromLink(): { previous: string } | null {
+  const m = window.location.hash.match(/(?:^#|&)ws=([^&]+)/);
+  if (!m) return null;
+  const id = decodeURIComponent(m[1]);
+  // drop the id from the address bar so it isn't bookmarked or shared by accident
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  if (!WS_RE.test(id)) return null;
+  const previous = workspaceId();
+  if (previous === id) return null;
+  try {
+    localStorage.setItem(WS_KEY, id);
+  } catch {
+    return null;
+  }
+  return { previous };
+}
+
+export function setWorkspace(id: string) {
+  try {
+    localStorage.setItem(WS_KEY, id);
+  } catch {
+    /* private mode: nothing to restore */
+  }
 }
 
 export class ApiError extends Error {
@@ -163,7 +199,15 @@ export interface ModelReport {
   teacher?: { passes: number; latency_ms_per_pass: number; latency_ms_total: number; device?: string | null };
   gold?: { student: EvalMetrics; teacher_consensus: EvalMetrics; teacher_single_pass: EvalMetrics };
   train: {
-    dataset: { train_images: number; val_images: number; boxes: number; human_images: number; auto_images: number };
+    dataset: {
+      train_images: number;
+      val_images: number;
+      boxes: number;
+      human_images: number;
+      auto_images: number;
+      background_images?: number;
+      empty_left_out?: number;
+    };
     gold: { gold: number; gold_from_audit: number; gold_from_queue: number };
     epochs: number;
     imgsz: number;

@@ -294,12 +294,17 @@ def assign_gold(db: Session, project: Project, rate: float = 0.3, min_gold: int 
     }
 
 
+# Share of training images allowed to be empty ("background"). Ultralytics suggests
+# 0-10%; a little more helps against false alarms without drowning the real objects.
+MAX_BACKGROUND_SHARE = 0.15
+
+
 def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float = 0.15) -> dict:
     """Write a YOLO-format dataset (gold images excluded) and return a summary."""
     storage = get_storage()
     classes = list(project.classes)
     cidx = {c.id: i for i, c in enumerate(classes)}
-    imgs = list(
+    candidates = list(
         db.scalars(
             select(Image).where(
                 Image.project_id == project.id,
@@ -308,11 +313,34 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
             )
         )
     )
-    if not imgs:
+    if not candidates:
         raise ValueError("No trainable images yet - run auto-labeling first.")
+
+    # Images with no boxes. A person confirming "nothing here" is a real background
+    # example, so those are always kept. An *unchecked* empty image often just means the
+    # teacher missed the object (small, far away, unusual angle); hundreds of those would
+    # teach the student that the object is background. Only a small share of them is used.
+    def has_boxes(i: Image) -> bool:
+        return any(a.class_id in cidx for a in i.annotations)
+
+    pos = [i for i in candidates if has_boxes(i)]
+    empty_checked = [i for i in candidates if not has_boxes(i) and i.status == "reviewed"]
+    empty_unchecked = sorted(
+        [i for i in candidates if not has_boxes(i) and i.status != "reviewed"], key=lambda i: _h(i.id)
+    )
+    room = max(0, math.ceil(MAX_BACKGROUND_SHARE * len(pos)) - len(empty_checked))
+    empty_kept = empty_unchecked[:room]
+    empty_left_out = len(empty_unchecked) - len(empty_kept)
+    if not pos:
+        raise ValueError(
+            "None of the labelled images contain a box, so there is nothing to learn from. "
+            "Open Review and draw boxes on a few images, or check that the class names describe what is in your photos."
+        )
+    imgs = pos + empty_checked + empty_kept
+
     # Stratify: validation gets its share of images *with* objects, not just empties.
-    pos = sorted([i for i in imgs if i.annotations], key=lambda i: _h(i.id))
-    neg = sorted([i for i in imgs if not i.annotations], key=lambda i: _h(i.id))
+    pos = sorted(pos, key=lambda i: _h(i.id))
+    neg = sorted(empty_checked + empty_kept, key=lambda i: _h(i.id))
     n_vp = max(1, round(val_rate * len(pos))) if len(pos) > 1 else 0
     n_vn = round(val_rate * len(neg))
     val = pos[:n_vp] + neg[:n_vn]
@@ -350,6 +378,8 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
         "names": names,
         "human_images": sum(1 for i in imgs if i.status == "reviewed"),
         "auto_images": sum(1 for i in imgs if i.status == "auto_accepted"),
+        "background_images": len(empty_checked) + len(empty_kept),
+        "empty_left_out": empty_left_out,
     }
 
 

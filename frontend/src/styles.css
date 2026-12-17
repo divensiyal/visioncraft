@@ -153,6 +153,9 @@ a {
   white-space: nowrap;
 }
 @media (max-width: 640px) {
+  .hide-narrow {
+    display: none;
+  }
   .topbar .compute-chip {
     display: none;
   }
@@ -202,6 +205,10 @@ a {
 }
 .btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+.btn.disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }
 .btn.small {
   padding: 0.38rem 0.7rem;
@@ -1054,10 +1061,35 @@ details summary:hover {
   border: none;
   border-radius: var(--r-lg);
   padding: 1.5rem;
-  width: min(440px, calc(100vw - 2rem));
+  width: min(480px, calc(100vw - 2rem));
   background: var(--mount);
   color: var(--ink);
   box-shadow: var(--shadow-pop);
+}
+.phone-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1.1rem;
+  align-items: start;
+}
+.phone-link .qr {
+  width: 172px;
+  height: 172px;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  background: #fff;
+}
+.phone-link .qr svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+@media (max-width: 520px) {
+  .phone-link {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
 }
 .dialog[open] {
   animation: pop 0.18s var(--ease);
@@ -1177,6 +1209,25 @@ details summary:hover {
   .two-col {
     grid-template-columns: 1fr;
   }
+}
+.class-block {
+  display: grid;
+  gap: 0.4rem;
+}
+.class-hint {
+  margin-left: calc(14px + 0.6rem);
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--loupe-soft) 60%, var(--mount));
+  color: var(--ink-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: none;
+}
+.class-hint .example {
+  padding: 0.1rem 0.6rem;
 }
 .class-row {
   display: grid;

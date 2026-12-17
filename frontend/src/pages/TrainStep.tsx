@@ -102,6 +102,12 @@ export default function TrainStep() {
             <dt>Held out for testing</dt>
             <dd>{s.gold ? `${s.gold} of your checked images` : "chosen when training starts"}</dd>
           </dl>
+          {s.trainable_images < 100 && (
+            <p className="small notice">
+              {s.trainable_images} images is a small dataset, so expect a rough model. 150 to 500 photos of the scenes you care about, with
+              the objects at the sizes you will see them, make a big difference.
+            </p>
+          )}
           {s.by_status.reviewed < 10 && (
             <p className="small notice">
               Check at least 10 images in <Link to="../review">Review</Link> first. Some are held out as a test set, which is what makes the
@@ -157,6 +163,9 @@ function ModelReport({ m, onDelete }: { m: TrainedModel; onDelete: () => void })
             {m.base.replace(".pt", "")} at {m.imgsz} px, {r.train.epochs} epochs on {r.train.device === "cpu" ? "CPU" : "GPU"} in{" "}
             {Math.round(r.train.seconds / 60) || "<1"} min, trained on {r.train.dataset.train_images} images ({r.train.dataset.human_images} checked
             by you)
+            {r.train.dataset.empty_left_out
+              ? `. ${r.train.dataset.empty_left_out} unchecked photos where the teacher found nothing were left out, since they often hide missed objects.`
+              : ""}
           </p>
         </div>
         <div className="row">

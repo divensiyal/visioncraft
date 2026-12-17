@@ -13,6 +13,24 @@ import LabelStep from "./pages/LabelStep";
 import ReviewStep from "./pages/ReviewStep";
 import TrainStep from "./pages/TrainStep";
 import Shell from "./components/Shell";
+import { adoptWorkspaceFromLink, setWorkspace } from "./lib/api";
+import { toast } from "./lib/toast";
+
+// Opened from an "Open on your phone" link? Switch to that workspace before anything loads.
+const switched = adoptWorkspaceFromLink();
+if (switched) {
+  toast.show({
+    message: "Opened your detectors from your other device.",
+    duration: 8000,
+    action: {
+      label: "Undo",
+      run: () => {
+        setWorkspace(switched.previous);
+        window.location.reload();
+      },
+    },
+  });
+}
 
 // onnxruntime-web is large: only load it when someone opens the Deploy step.
 const DeployStep = lazy(() => import("./pages/DeployStep"));

@@ -2,13 +2,53 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>VisionCraft: describe it, get an object detector</title>
+    <meta
+      name="description"
+      content="VisionCraft turns a sentence and a folder of photos into a small, fast object detector. AI models label your images, you check only the doubtful ones, and the result runs in your browser, on your phone or behind an API. Free and open source."
+    />
+    <link rel="canonical" href="https://visioncraft-bay.vercel.app/" />
+
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Describe what to detect, drop in raw images, get a deployable object detector." />
-    <title>VisionCraft</title>
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#edf0ee" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="VisionCraft" />
+
+    <!-- How the link looks when shared (WhatsApp, LinkedIn, X, Slack...) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VisionCraft" />
+    <meta property="og:title" content="VisionCraft: describe it, get an object detector" />
+    <meta property="og:description" content="Name what to detect, drop in photos, and get a small model that runs in the browser, on a phone or behind an API." />
+    <meta property="og:url" content="https://visioncraft-bay.vercel.app/" />
+    <meta property="og:image" content="https://visioncraft-bay.vercel.app/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "VisionCraft",
+        "url": "https://visioncraft-bay.vercel.app/",
+        "description": "Describe what to detect, drop in raw images, get a deployable object detector that runs in the browser, on a phone or behind an API.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Any (web browser)",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "author": { "@type": "Person", "name": "divensiyal", "url": "https://github.com/divensiyal" },
+        "codeRepository": "https://github.com/divensiyal/visioncraft"
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>VisionCraft</h1>
+      <p>Describe what to detect, drop in raw images, get a deployable object detector. VisionCraft needs JavaScript to run.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

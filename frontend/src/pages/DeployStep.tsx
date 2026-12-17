@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { Camera, Image as ImageIcon, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { Progress } from "../components/bits";
+import { PhoneLinkButton } from "../components/PhoneLink";
 import { API_BASE, api, fileUrl, type TrainedModel } from "../lib/api";
 import { Detector, type Detection } from "../lib/detector";
 import { useProject } from "./ProjectLayout";
@@ -47,11 +49,15 @@ export default function DeployStep() {
   );
 }
 
+const isTouch = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+
 function Playground({ model, colors }: { model: TrainedModel; colors: string[] }) {
   const [det, setDet] = useState<Detector | null>(null);
   const [loading, setLoading] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [conf, setConf] = useState(0.35);
+  // Small models trained on a few hundred photos are often right at 25-35% confidence;
+  // starting higher hides correct detections and makes a decent model look broken.
+  const [conf, setConf] = useState(0.25);
   const [stats, setStats] = useState<{ ms: number; fps?: number; n: number } | null>(null);
   const [camOn, setCamOn] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -189,17 +195,28 @@ function Playground({ model, colors }: { model: TrainedModel; colors: string[] }
       {error && <p className="error">{error}</p>}
       <div className="viewer">
         <canvas ref={canvas} style={{ display: stats ? "block" : "none" }} />
-        {!stats && <p style={{ padding: "2rem", textAlign: "center" }}>Pick a photo or start your camera. Nothing leaves this device.</p>}
+        {!stats && (
+          <p style={{ padding: "2rem", textAlign: "center" }}>
+            {isTouch ? "Take a photo or start the live camera." : "Pick a photo or start your camera."} Nothing leaves this device.
+          </p>
+        )}
       </div>
       <div className="row between">
-        <div className="row">
-          <label className="btn secondary">
-            Choose a photo
+        <div className="row" style={{ gap: "0.5rem" }}>
+          {isTouch && (
+            <label className={`btn ${det ? "" : "disabled"}`}>
+              <Camera size={17} /> Take a photo
+              <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => onFile(e.target.files?.[0])} disabled={!det} />
+            </label>
+          )}
+          <label className={`btn secondary ${det ? "" : "disabled"}`}>
+            <ImageIcon size={17} /> Choose a photo
             <input type="file" accept="image/*" hidden onChange={(e) => onFile(e.target.files?.[0])} disabled={!det} />
           </label>
           <button className="btn secondary" disabled={!det} onClick={() => setCamOn((x) => !x)}>
-            {camOn ? "Stop camera" : "Use camera"}
+            <Video size={17} /> {camOn ? "Stop camera" : "Live camera"}
           </button>
+          {!isTouch && <PhoneLinkButton label="Try it on your phone" />}
         </div>
         {stats && (
           <span className="small muted num">
@@ -223,12 +240,12 @@ function Integrate({ model }: { model: TrainedModel }) {
   const base = API_BASE || window.location.origin;
   const endpoint = `${base}/api/models/${model.id}/predict`;
   const snippets = {
-    api: `curl -X POST "${endpoint}?conf=0.35" \\\n  -F "file=@photo.jpg"`,
+    api: `curl -X POST "${endpoint}?conf=0.25" \\\n  -F "file=@photo.jpg"`,
     python: `import requests
 
 r = requests.post(
     "${endpoint}",
-    params={"conf": 0.35},
+    params={"conf": 0.25},
     files={"file": open("photo.jpg", "rb")},
 )
 for d in r.json()["detections"]:

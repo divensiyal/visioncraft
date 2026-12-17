@@ -34,8 +34,11 @@ Keep a scratch note open while you go: steps 1 and 2 produce values that step 4 
 ## 2. Modal: serverless compute
 
 1. Sign up at modal.com with GitHub. The Starter plan includes monthly free credits.
-2. On **Usage & Billing**, set a **spend limit of $0**: Modal then stops anything that would cost
-   real money once the free credits are used.
+2. On **Settings → Usage & Billing** (modal.com/settings/usage), set the **spend limit** to **$0**.
+   The spend limit caps what you pay *after* free credits, so with $0 Modal stops any work that
+   would cost real money and only the free monthly credits are used. (The separate *workspace
+   budget* caps total usage including credits.) Without a payment method on the account Modal
+   cannot charge you at all; work simply stops when the month's credits run out.
 3. Create an **API token** in settings. Note the token id as `MODAL_TOKEN_ID` and the secret as
    `MODAL_TOKEN_SECRET`.
 4. In GitHub, open the repo's **Settings → Secrets and variables → Actions** and add two
@@ -97,3 +100,22 @@ and the GPU worker on Modal (only when the worker code changes).
   `pooler.supabase.com`, port `5432`) and replaced the password placeholder.
 - **`SignatureDoesNotMatch` from storage**: `VC_S3_REGION` must be the project's real region
   (e.g. `ap-south-1`), and `VC_S3_ENDPOINT_URL` must be the S3 endpoint, not the project URL.
+
+## Getting found on Google
+
+The site ships with a page title and description, a share image (`frontend/public/og.png`),
+`robots.txt` (detector pages under `/p/` stay out of search, since they belong to one browser's
+workspace) and a `sitemap.xml`. To get the home page indexed:
+
+1. Open [Google Search Console](https://search.google.com/search-console) and add a **URL prefix**
+   property for your site, e.g. `https://visioncraft-bay.vercel.app/`.
+2. Choose the **HTML tag** verification method and copy the `content="..."` value. Add
+   `<meta name="google-site-verification" content="THAT_VALUE" />` to `frontend/index.html`, push,
+   wait for Vercel to deploy, then click **Verify**.
+3. Under **Sitemaps**, submit `sitemap.xml`. Under **URL inspection**, inspect the home page and
+   click **Request indexing**.
+
+Indexing usually takes a few days. If you move to your own domain, update the address in
+`frontend/index.html` (canonical and `og:` tags), `frontend/public/robots.txt` and
+`frontend/public/sitemap.xml`.
+

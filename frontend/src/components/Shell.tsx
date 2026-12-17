@@ -5,6 +5,7 @@ import { Link, Outlet, useMatch } from "react-router-dom";
 import { api } from "../lib/api";
 import { Toaster } from "../lib/toast";
 import { Logo } from "./bits";
+import { PhoneLinkButton } from "./PhoneLink";
 
 export default function Shell() {
   const m = useMatch("/p/:projectId/*");
@@ -49,6 +50,9 @@ export default function Shell() {
             {info.data.worker.name === "modal" ? info.data.worker.device : `Local ${info.data.worker.device ?? ""}`.trim()}
           </span>
         )}
+        <span className="hide-narrow">
+          <PhoneLinkButton />
+        </span>
         <a className="btn ghost small" href="https://github.com/divensiyal/visioncraft" target="_blank" rel="noreferrer">
           Source
         </a>

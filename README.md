@@ -119,6 +119,26 @@ docker compose up --build    # http://localhost:8000
 
 Tests: `cd backend && pytest -q` (no ML dependencies needed).
 
+### Photos to test with
+
+No dataset yet? This downloads openly licensed photos (Openverse and Wikimedia Commons, no key
+needed; Pexels with a free key) into a folder you can upload with **Add images → Folder**:
+
+```bash
+python scripts/fetch_test_images.py "soccer ball" "football match" --count 300 --holdout 30
+```
+
+It uses only the Python standard library. `--holdout 30` puts 30 photos aside in
+`holdout/` so you can test the trained model on pictures it never saw; `--videos 3` (Pexels key)
+adds short clips to try the video upload. Authors and licences are written to `credits.csv`.
+
+### On your phone
+
+Open the site on your phone with **Open on phone** (top bar) or **Try it on your phone** (Deploy
+step): scan the QR code and the same detectors open there. On the Deploy step you can take a photo
+or run the live camera; the model runs on the phone itself. Add the site to your home screen to
+use it like an app.
+
 ## Deploying for free
 
 | Piece | Service (free tier) |
