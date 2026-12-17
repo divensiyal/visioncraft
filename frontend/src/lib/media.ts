@@ -32,6 +32,40 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
   return out;
 }
 
+const MAX_SIDE = 2048; // the server keeps at most this, so anything bigger is wasted upload time
+
+/** Downscale a large photo in the browser before uploading it.
+ *
+ * Phone photos are often 3-8 MB; the server shrinks them to 2048 px anyway, so doing it
+ * here first makes uploads several times faster on a normal connection. EXIF rotation is
+ * applied while decoding, so the result is upright. Anything that can't be decoded here
+ * (HEIC on most browsers, unusual formats) is sent as-is and handled by the server. */
+export async function shrinkForUpload(file: File): Promise<File> {
+  if (file.size < 1_200_000 || !/^image\/(jpeg|png|webp)$/.test(file.type) || typeof createImageBitmap !== "function") return file;
+  let bmp: ImageBitmap | null = null;
+  try {
+    bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * scale);
+    const h = Math.round(bmp.height * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.fillStyle = "#fff"; // transparent PNGs get a white background, as on the server
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bmp, 0, 0, w, h);
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.93));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name, { type: "image/jpeg", lastModified: file.lastModified });
+  } catch {
+    return file;
+  } finally {
+    bmp?.close();
+  }
+}
+
 /** Cut ``count`` evenly spaced frames out of a video as JPEG files. */
 export async function framesFromVideo(file: File, count: number, onProgress?: (frac: number) => void): Promise<File[]> {
   const url = URL.createObjectURL(file);

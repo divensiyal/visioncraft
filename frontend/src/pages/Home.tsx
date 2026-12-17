@@ -96,7 +96,7 @@ export default function Home() {
           {EXAMPLES.map((ex) => (
             <button
               key={ex.join()}
-              className="btn ghost small"
+              className="example"
               onClick={() => {
                 setClasses(ex);
                 setDraft("");

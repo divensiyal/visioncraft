@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { LastRunFailed, pct } from "../components/bits";
 import { api, type EvalMetrics, type TrainedModel } from "../lib/api";
+import { toast } from "../lib/toast";
 import { useProject } from "./ProjectLayout";
 
 const BUDGETS = [
@@ -32,25 +34,8 @@ export default function TrainStep() {
     <div className="stack" style={{ gap: "2rem" }}>
       {!activeJob && <LastRunFailed jobs={lastJobs} kind="train" onRetry={() => train.mutate()} retrying={train.isPending} />}
       <div className="two-col">
-        <section className="panel stack">
+        <section className="panel stack" style={{ gap: "1.1rem" }}>
           <h3>Train a fast model from your labels</h3>
-          <dl className="kv">
-            <dt>Images ready</dt>
-            <dd>
-              {s.trainable_images} ({s.by_status.auto_accepted} auto-accepted, {s.by_status.reviewed} checked by you)
-            </dd>
-            <dt>Boxes</dt>
-            <dd>{s.trainable_boxes}</dd>
-            <dt>Held out for testing</dt>
-            <dd>{s.gold ? `${s.gold} of your checked images` : "chosen when training starts"}</dd>
-          </dl>
-          {s.by_status.reviewed < 10 && (
-            <p className="small muted">
-              Check at least 10 images in <Link to="../review">Review</Link> first. Some of them are held out as a test set, which is what
-              makes the accuracy report below trustworthy.
-            </p>
-          )}
-
           <div className="field">
             <span className="small muted">Training time</span>
             <div className="filters">
@@ -71,16 +56,16 @@ export default function TrainStep() {
               ))}
             </div>
           </div>
-          <label className="field">
-            <span>Input resolution (bigger finds smaller objects, runs slower)</span>
-            <select value={imgsz} onChange={(e) => setImgsz(Number(e.target.value))}>
+          <div className="field">
+            <span className="small muted">Input resolution: bigger finds smaller objects but runs slower</span>
+            <div className="filters">
               {[416, 640, 960].map((v) => (
-                <option key={v} value={v}>
+                <button key={v} className={imgsz === v ? "on" : ""} onClick={() => setImgsz(v)}>
                   {v} px
-                </option>
+                </button>
               ))}
-            </select>
-          </label>
+            </div>
+          </div>
           <div className="row">
             <button className="btn" disabled={!!activeJob || s.trainable_images === 0 || train.isPending} onClick={() => train.mutate()}>
               Start training
@@ -92,6 +77,8 @@ export default function TrainStep() {
                 setExporting(true);
                 try {
                   await api.downloadExport(project.id, `${project.name.replace(/[^\w-]+/g, "-")}-yolo.zip`);
+                } catch (e) {
+                  toast.error(`Couldn’t export: ${(e as Error).message}`);
                 } finally {
                   setExporting(false);
                 }
@@ -103,17 +90,33 @@ export default function TrainStep() {
           {train.isError && <p className="error">{(train.error as Error).message}</p>}
         </section>
 
-        <section className="panel stack">
-          <h3>What happens</h3>
-          <p className="small muted">
-            A small YOLO26 model starts from general-purpose weights and learns only your classes from the labels you approved. The
-            images you checked by hand that were held out are then used to grade three contenders with the same scoring code: the
-            open-vocabulary teacher on a single pass, the teacher’s cross-checked consensus, and your new model.
-          </p>
-          <p className="small muted">
-            The test set prefers randomly sampled spot-check images over images from the review queue, because the queue holds exactly
-            the images the teacher found hard and would make it look worse than it is.
-          </p>
+        <section className="panel stack" style={{ gap: "0.9rem" }}>
+          <h3>Your dataset</h3>
+          <dl className="kv">
+            <dt>Images ready</dt>
+            <dd>
+              {s.trainable_images} ({s.by_status.auto_accepted} auto-accepted, {s.by_status.reviewed} checked by you)
+            </dd>
+            <dt>Boxes</dt>
+            <dd>{s.trainable_boxes}</dd>
+            <dt>Held out for testing</dt>
+            <dd>{s.gold ? `${s.gold} of your checked images` : "chosen when training starts"}</dd>
+          </dl>
+          {s.by_status.reviewed < 10 && (
+            <p className="small notice">
+              Check at least 10 images in <Link to="../review">Review</Link> first. Some are held out as a test set, which is what makes the
+              accuracy report trustworthy.
+            </p>
+          )}
+          <details className="small muted">
+            <summary>How the accuracy report works</summary>
+            <p style={{ marginTop: "0.5rem" }}>
+              A small YOLO26 model learns only your classes from the labels you approved. The checked images that were held out then grade
+              three contenders with the same scoring code: the teacher on a single pass, the teacher’s cross-checked consensus, and your
+              new model. Random spot-checks are preferred for the test set, because review-queue images are the ones the teacher found
+              hard.
+            </p>
+          </details>
         </section>
       </div>
 
@@ -170,8 +173,8 @@ function ModelReport({ m, onDelete }: { m: TrainedModel; onDelete: () => void })
               </button>
             </>
           ) : (
-            <button className="btn danger small" onClick={() => setConfirming(true)}>
-              Delete
+            <button className="btn ghost small icon danger-hover" aria-label={`Delete ${m.name}`} title="Delete model" onClick={() => setConfirming(true)}>
+              <Trash2 size={16} />
             </button>
           )}
         </div>

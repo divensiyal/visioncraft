@@ -1,7 +1,9 @@
-import { Link, Outlet, useMatch } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { Link, Outlet, useMatch } from "react-router-dom";
 
 import { api } from "../lib/api";
+import { Toaster } from "../lib/toast";
 import { Logo } from "./bits";
 
 export default function Shell() {
@@ -9,6 +11,19 @@ export default function Shell() {
   const projectId = m?.params.projectId;
   const project = useQuery({ queryKey: ["project", projectId], queryFn: () => api.project(projectId!), enabled: !!projectId });
   const info = useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 });
+
+  // A file dropped outside the upload area must not make the browser leave the app to open it.
+  useEffect(() => {
+    const stop = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
 
   return (
     <>
@@ -29,7 +44,8 @@ export default function Shell() {
         )}
         <span className="spacer" />
         {info.data && (
-          <span className="small faint" title="Where auto-labeling and training run">
+          <span className="compute-chip small" title="Where auto-labeling and training run">
+            <span className="dot" aria-hidden />
             {info.data.worker.name === "modal" ? info.data.worker.device : `Local ${info.data.worker.device ?? ""}`.trim()}
           </span>
         )}
@@ -38,6 +54,7 @@ export default function Shell() {
         </a>
       </header>
       <Outlet />
+      <Toaster />
     </>
   );
 }

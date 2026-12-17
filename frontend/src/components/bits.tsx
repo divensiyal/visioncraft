@@ -12,24 +12,6 @@ export function Logo({ size = 22 }: { size?: number }) {
   );
 }
 
-/** A hand-drawn grease-pencil loop, the mark photographers put around frames worth a
- * second look. Deterministic wobble per seed so thumbnails don't all look identical. */
-export function GreaseCircle({ seed = "x", strength = 1 }: { seed?: string; strength?: number }) {
-  let h = 0;
-  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const r = (k: number) => (((h >> k) & 15) - 7.5) / 7.5; // -1..1
-  const d = `M ${50 + r(1) * 6} ${7 + r(2) * 2}
-    C ${86 + r(3) * 4} ${6 + r(4) * 3}, ${98 + r(5) * 2} ${40 + r(6) * 5}, ${93 + r(7) * 3} ${70 + r(8) * 4}
-    C ${88 + r(9) * 3} ${95 + r(10) * 2}, ${30 + r(11) * 5} ${99 + r(12) * 1}, ${9 + r(13) * 3} ${78 + r(14) * 4}
-    C ${-2 + r(15) * 2} ${55 + r(16) * 5}, ${4 + r(17) * 3} ${16 + r(18) * 4}, ${42 + r(19) * 5} ${4 + r(20) * 2}
-    C ${56 + r(21) * 4} ${2 + r(22) * 2}, ${66 + r(23) * 3} ${8 + r(24) * 2}, ${72 + r(25) * 3} ${12 + r(26) * 2}`;
-  return (
-    <svg className="grease" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-      <path d={d} fill="none" stroke="var(--grease)" strokeWidth={2.6} strokeLinecap="round" opacity={0.55 + 0.4 * strength} vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-}
-
 export function Progress({ value }: { value: number }) {
   return (
     <div className="progress" role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>

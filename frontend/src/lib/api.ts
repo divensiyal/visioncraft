@@ -256,6 +256,10 @@ export const api = {
   setImageStatus: (imageId: string, status: "excluded" | "restore") =>
     request<ImageItem>(`/api/images/${imageId}/status`, { method: "POST", body: json({ status }) }),
   deleteImage: (imageId: string) => request<void>(`/api/images/${imageId}`, { method: "DELETE" }),
+  /** Ids of every image in the project (optionally one status), for "select all". */
+  imageIds: (id: string, status = "") => request<string[]>(`/api/projects/${id}/images/ids${status ? `?status=${status}` : ""}`),
+  deleteImages: (id: string, ids: string[], init: RequestInit = {}) =>
+    request<{ deleted: number }>(`/api/projects/${id}/images/delete`, { ...init, method: "POST", body: json({ ids }) }),
 
   startLabel: (id: string, body: { scope: "new" | "stale" | "all"; preset?: string }) =>
     request<Job>(`/api/projects/${id}/label`, { method: "POST", body: json(body) }),
