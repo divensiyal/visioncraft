@@ -84,6 +84,21 @@ def test_delete_falls_back_when_bulk_delete_is_rejected(s3_settings):
         assert not any(st.exists(f"projects/p2/images/{i}.jpg") for i in range(25))
 
 
+def test_delete_keys_removes_only_the_named_files(s3_settings, tmp_path):
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="vc-test")
+        from app.storage import LocalStorage, S3Storage
+
+        for st in (S3Storage(), LocalStorage(tmp_path / "blobs")):
+            for name in ("a", "b", "c"):
+                st.put_bytes(f"projects/p3/images/{name}.jpg", b"x")
+            st.delete_keys(["projects/p3/images/a.jpg", "projects/p3/images/b.jpg", "projects/p3/images/gone.jpg"])
+            st.delete_keys([])
+            assert not st.exists("projects/p3/images/a.jpg")
+            assert not st.exists("projects/p3/images/b.jpg")
+            assert st.exists("projects/p3/images/c.jpg")
+
+
 def test_client_sends_checksums_only_when_required(s3_settings):
     with mock_aws():
         from app.storage import S3Storage

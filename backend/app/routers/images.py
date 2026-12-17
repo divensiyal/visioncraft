@@ -9,20 +9,24 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from PIL import Image as PILImage
 from PIL import ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_image, get_project
-from ..models import Annotation, Image, Project
-from ..services import consensus_for, project_settings, remap_votes, review_queue
-from ..storage import get_storage, safe_delete_prefix
+from ..models import Annotation, Image, Job, Project
+from ..services import consensus_for, project_settings, refresh_audit_sample, remap_votes, review_queue
+from ..storage import get_storage, safe_delete_keys
 
 router = APIRouter(prefix="/api", tags=["images"])
 
 MAX_SIDE = 2048
 THUMB = 360
+# Stored images never change (an id always points at the same pixels), so browsers may
+# keep them. The redirect is cached for less time than the presigned URL lives.
+PRESIGN_SECONDS = 3600
+REDIRECT_CACHE_SECONDS = 3000
 
 
 def _normalise(data: bytes) -> tuple[bytes, bytes, int, int]:
@@ -137,6 +141,15 @@ def list_images(
     return {"total": total, "items": [image_out(i) for i in rows]}
 
 
+@router.get("/projects/{project_id}/images/ids")
+def list_image_ids(p: Project = Depends(get_project), db: Session = Depends(get_db), status: str | None = None):
+    """Just the ids, for "select all" in the image grid."""
+    q = select(Image.id).where(Image.project_id == p.id)
+    if status:
+        q = q.where(Image.status.in_(status.split(",")))
+    return list(db.scalars(q.order_by(Image.created_at.desc())))
+
+
 @router.get("/projects/{project_id}/review/queue")
 def get_review_queue(p: Project = Depends(get_project), db: Session = Depends(get_db), limit: int = 50):
     return [image_out(i) for i in review_queue(db, p, limit)]
@@ -248,13 +261,56 @@ def set_status(body: StatusIn, img: Image = Depends(get_image), db: Session = De
     return image_out(img)
 
 
+def _ensure_no_active_job(db: Session, project_id: str) -> None:
+    """A running job reads image files, so deleting them underneath it would break it."""
+    active = db.scalar(select(Job.kind).where(Job.project_id == project_id, Job.status.in_(("queued", "running"))))
+    if active:
+        what = "auto-labeling" if active == "label" else "training"
+        raise HTTPException(409, f"Wait for {what} to finish, or stop it, before deleting images.")
+
+
+def _delete_images(db: Session, project: Project, images: list[Image]) -> list[str]:
+    """Remove images and their labels from the database; returns the storage keys to clean up."""
+    if not images:
+        return []
+    ids = [i.id for i in images]
+    keys = [k for i in images for k in (i.storage_key, i.thumb_key) if k]
+    for i in range(0, len(ids), 500):
+        chunk = ids[i : i + 500]
+        db.execute(delete(Annotation).where(Annotation.image_id.in_(chunk)))
+        db.execute(delete(Image).where(Image.id.in_(chunk)))
+    db.expire_all()
+    # removed images may have been part of the random spot-check sample
+    refresh_audit_sample(db, db.get(Project, project.id))
+    db.commit()
+    return keys
+
+
 @router.delete("/images/{image_id}", status_code=204)
 def delete_image(background: BackgroundTasks, img: Image = Depends(get_image), db: Session = Depends(get_db)):
-    keys = (img.storage_key, img.thumb_key)
-    db.delete(img)
-    db.commit()
-    for k in keys:
-        background.add_task(safe_delete_prefix, k)
+    _ensure_no_active_job(db, img.project_id)
+    keys = _delete_images(db, img.project, [img])
+    background.add_task(safe_delete_keys, keys)
+
+
+class BulkDeleteIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/projects/{project_id}/images/delete")
+def delete_images(
+    body: BulkDeleteIn, background: BackgroundTasks, p: Project = Depends(get_project), db: Session = Depends(get_db)
+):
+    """Delete many images at once. Unknown ids (or ids from other projects) are ignored.
+    Files are removed after the response is sent, so a slow storage service can't block it."""
+    _ensure_no_active_job(db, p.id)
+    wanted = list(dict.fromkeys(body.ids))
+    images: list[Image] = []
+    for i in range(0, len(wanted), 500):
+        images += db.scalars(select(Image).where(Image.project_id == p.id, Image.id.in_(wanted[i : i + 500])))
+    keys = _delete_images(db, p, images)
+    background.add_task(safe_delete_keys, keys)
+    return {"deleted": len(images)}
 
 
 # ---- file serving (capability URLs: ids are unguessable, no header required) ----------
@@ -266,16 +322,20 @@ def serve_blob(key: str, media_type: str, filename: str | None = None, proxy: bo
     if proxy and hasattr(storage, "iter_chunks"):
         disp = {"Content-Disposition": f'attachment; filename="{filename}"'} if filename else {}
         return StreamingResponse(storage.iter_chunks(key), media_type=media_type, headers=disp)
-    url = storage.presigned_get(key, 3600)
+    url = storage.presigned_get(key, PRESIGN_SECONDS)
     if url:
-        return RedirectResponse(url, status_code=307)
+        # Without a cache header every visit costs a round trip to the API plus a fresh
+        # download (each presigned URL is new). Caching the redirect lets the browser reuse both.
+        return RedirectResponse(
+            url, status_code=307, headers={"Cache-Control": f"private, max-age={REDIRECT_CACHE_SECONDS}"}
+        )
     if hasattr(storage, "local_path"):
         path = storage.local_path(key)
         if not path.exists():
             raise HTTPException(404, "file missing")
         headers = {"Cache-Control": "private, max-age=86400"}
         return FileResponse(path, media_type=media_type, filename=filename, headers=headers)
-    return Response(storage.get_bytes(key), media_type=media_type)
+    return Response(storage.get_bytes(key), media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/files/images/{image_id}", include_in_schema=False)
