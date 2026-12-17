@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -165,3 +167,51 @@ def test_wilson_interval():
     lo, hi = wilson_interval(95, 100)
     assert lo < 0.95 < hi and lo > 0.85 and hi < 1.0
     assert wilson_interval(0, 0) == (0.0, 1.0)
+
+
+# ---------------------------------------------------------------- trainer (Ultralytics stubbed out)
+@pytest.mark.parametrize("n_val, expect_weights, expect_patience", [(3, "last.pt", 61), (12, "best.pt", 15)])
+def test_small_validation_sets_train_to_the_end(tmp_path, monkeypatch, n_val, expect_weights, expect_patience):
+    """With a handful of validation images the "best" epoch is noise: train the full
+    schedule and keep the last epoch instead."""
+    import sys
+    import types
+
+    from app.core.trainer import train_student
+
+    calls = {}
+
+    class FakeYOLO:
+        def __init__(self, weights):
+            calls.setdefault("loaded", []).append(Path(weights).name)
+
+        def add_callback(self, *a):
+            pass
+
+        def train(self, **kw):
+            calls["train"] = kw
+            w = Path(kw["project"]) / "run" / "weights"
+            w.mkdir(parents=True, exist_ok=True)
+            (w / "best.pt").write_bytes(b"best")
+            (w / "last.pt").write_bytes(b"last")
+
+        def val(self, **kw):
+            return types.SimpleNamespace(box=types.SimpleNamespace(map50=0.5, map=0.3, mp=0.6, mr=0.4))
+
+        def export(self, **kw):
+            p = tmp_path / "exported.onnx"
+            p.write_bytes(b"onnx")
+            return str(p)
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+    ds = tmp_path / "ds"
+    (ds / "images" / "val").mkdir(parents=True)
+    for i in range(n_val):
+        (ds / "images" / "val" / f"{i}.jpg").write_bytes(b"x")
+    (ds / "data.yaml").write_text("names: {0: ball}\n")
+
+    out = train_student(ds / "data.yaml", tmp_path / "out", epochs=60, device="cpu")
+    assert calls["train"]["patience"] == expect_patience
+    assert calls["loaded"][-1] == expect_weights
+    assert (tmp_path / "out" / "model.pt").read_bytes() == expect_weights.split(".")[0].encode()
+    assert out["kept"] == ("last epoch" if n_val < 10 else "best epoch")

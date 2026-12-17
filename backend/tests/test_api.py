@@ -1,6 +1,7 @@
 """End-to-end API flow with a fake worker (no ML models needed)."""
 
 import io
+import math
 import time
 
 import pytest
@@ -246,3 +247,58 @@ def test_image_redirects_are_cacheable(client, monkeypatch):
     assert r.headers["location"].startswith("https://bucket.example/")
     max_age = int(r.headers["cache-control"].split("max-age=")[1])
     assert 0 < max_age < images_mod.PRESIGN_SECONDS
+
+
+def test_dataset_keeps_few_unchecked_empty_images(client, tmp_path):
+    """Images the teacher found nothing in are mostly missed objects, not backgrounds.
+    Training must not be flooded with them, but human-confirmed empties always count."""
+    from app.db import SessionLocal
+    from app.models import Annotation, Project
+    from app.models import Image as Img
+    from app.services import MAX_BACKGROUND_SHARE, build_dataset
+
+    r = client.post("/api/projects", json={"name": "Balls", "classes": [{"name": "soccer ball"}]}, headers=WS)
+    pid, cid = r.json()["id"], r.json()["classes"][0]["id"]
+    files = [("files", (f"b{i}.png", _png((i * 9 % 256, i * 5 % 256, 77)), "image/png")) for i in range(40)]
+    ids = [c["id"] for c in client.post(f"/api/projects/{pid}/images", files=files, headers=WS).json()["created"]]
+
+    with SessionLocal() as db:
+        imgs = {i.id: i for i in db.query(Img).filter(Img.project_id == pid)}
+        for k, iid in enumerate(ids):
+            img = imgs[iid]
+            if k < 10:  # 10 images with a ball
+                img.status = "auto_accepted"
+                db.add(Annotation(image_id=iid, class_id=cid, x1=0.1, y1=0.1, x2=0.3, y2=0.3))
+            elif k < 12:  # 2 a person checked and confirmed empty
+                img.status = "reviewed"
+            else:  # 28 the teacher found nothing in
+                img.status = "auto_accepted"
+        db.commit()
+        summary = build_dataset(db, db.get(Project, pid), tmp_path / "ds")
+
+    room = max(0, math.ceil(MAX_BACKGROUND_SHARE * 10) - 2)  # share of 10 positives, minus the 2 checked empties
+    assert summary["background_images"] == 2 + room
+    assert summary["empty_left_out"] == 28 - room
+    assert summary["train_images"] + summary["val_images"] == 10 + 2 + room
+    labels = list((tmp_path / "ds" / "labels").rglob("*.txt"))
+    assert sum(1 for f in labels if f.read_text().strip()) == 10
+
+
+def test_dataset_refuses_when_nothing_was_found(client, tmp_path):
+    from app.db import SessionLocal
+    from app.models import Image as Img
+    from app.models import Project
+    from app.services import build_dataset
+
+    r = client.post("/api/projects", json={"name": "Nothing", "classes": [{"name": "unicorn"}]}, headers=WS)
+    pid = r.json()["id"]
+    files = [("files", (f"n{i}.png", _png((i, 99, 199)), "image/png")) for i in range(3)]
+    client.post(f"/api/projects/{pid}/images", files=files, headers=WS)
+    with SessionLocal() as db:
+        for img in db.query(Img).filter(Img.project_id == pid):
+            img.status = "auto_accepted"
+        db.commit()
+        with pytest.raises(ValueError, match="nothing to learn from"):
+            build_dataset(db, db.get(Project, pid), tmp_path / "ds")
+    r = client.get(f"/api/projects/{pid}/export/yolo", headers=WS)
+    assert r.status_code == 400 and "nothing to learn from" in r.json()["detail"]

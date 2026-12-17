@@ -116,3 +116,34 @@ export function ConfirmDialog({
     </dialog>
   );
 }
+
+/** A plain modal (same mechanics as ConfirmDialog) for showing information. */
+export function Dialog({ open, title, children, onClose }: { open: boolean; title: string; children: ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      className="dialog"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+    >
+      <div className="stack" style={{ gap: "0.9rem" }}>
+        <div className="row between" style={{ flexWrap: "nowrap" }}>
+          <h3>{title}</h3>
+          <button className="btn ghost small icon" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}

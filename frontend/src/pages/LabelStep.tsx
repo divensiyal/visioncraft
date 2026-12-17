@@ -7,6 +7,24 @@ import { LastRunFailed, pct } from "../components/bits";
 import { api, type ClassInput, type ProjectSettings } from "../lib/api";
 import { useProject } from "./ProjectLayout";
 
+// Words the vision-language teachers read in more than one way. The class name is what
+// they are prompted with, so a vague name gives vague labels ("football" can mean the
+// ball, an American football, or the whole match).
+const AMBIGUOUS: Record<string, string[]> = {
+  football: ["soccer ball", "american football"],
+  ball: ["soccer ball", "tennis ball", "basketball"],
+  mouse: ["computer mouse"],
+  bat: ["cricket bat", "baseball bat"],
+  glasses: ["eyeglasses", "drinking glass"],
+  crane: ["construction crane"],
+  tank: ["water tank", "army tank"],
+  light: ["traffic light", "street lamp"],
+  plant: ["potted plant"],
+  phone: ["mobile phone"],
+  bottle: ["plastic bottle", "glass bottle"],
+  helmet: ["hard hat", "motorcycle helmet"],
+};
+
 const PRESETS: { key: ProjectSettings["preset"]; name: string; secPerImg: number }[] = [
   { key: "fast", name: "Quick look", secPerImg: 0.3 },
   { key: "balanced", name: "Cross-check", secPerImg: 1.1 },
@@ -99,12 +117,13 @@ export default function LabelStep() {
           <div className="stack" style={{ gap: "0.2rem" }}>
             <h3>What to find</h3>
             <p className="small muted">
-              One row per kind of object. Other names for the same thing (like “soccer ball”) each add a vote, which makes labels more
-              trustworthy.
+              One row per kind of object, named the way you would describe it in a photo (“soccer ball”, not “football”). Other names in
+              “also called” each add a vote, which makes labels more trustworthy.
             </p>
           </div>
           {classes.map((c, i) => (
-            <div className="class-row" key={c.id ?? `new-${i}`}>
+            <div className="class-block" key={c.id ?? `new-${i}`}>
+            <div className="class-row">
               <span className="swatch" style={{ background: project.classes.find((x) => x.id === c.id)?.color ?? "var(--rule)" }} />
               <input
                 type="text"
@@ -124,6 +143,21 @@ export default function LabelStep() {
               <button className="btn ghost" aria-label={`Remove ${c.name}`} onClick={() => setClasses((all) => all.filter((_, j) => j !== i))}>
                 <X size={16} />
               </button>
+            </div>
+            {AMBIGUOUS[c.name.trim().toLowerCase()] && (
+              <p className="class-hint small">
+                The models can read “{c.name.trim()}” in more than one way. A more specific name gives cleaner labels:{" "}
+                {AMBIGUOUS[c.name.trim().toLowerCase()].map((alt) => (
+                  <button
+                    key={alt}
+                    className="example"
+                    onClick={() => setClasses((all) => all.map((x, j) => (j === i ? { ...x, name: alt } : x)))}
+                  >
+                    {alt}
+                  </button>
+                ))}
+              </p>
+            )}
             </div>
           ))}
           <div className="row between">

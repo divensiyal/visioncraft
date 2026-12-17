@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 EPOCH_PRESETS = {"quick": 25, "standard": 60, "max": 120}
+SMALL_VAL_IMAGES = 10
 
 
 def train_student(
@@ -46,6 +47,13 @@ def train_student(
 
     model.add_callback("on_fit_epoch_end", _epoch_end)
     on_cpu = device == "cpu"
+    # With only a handful of validation images, "best epoch" is mostly noise: early
+    # stopping can quit while the model is still poor and best.pt can be an early, weak
+    # epoch. Small datasets therefore train for the full schedule and keep the last epoch
+    # (the cosine schedule ends at a low learning rate, so it is the settled model).
+    val_dir = Path(data_yaml).parent / "images" / "val"
+    n_val = sum(1 for _ in val_dir.iterdir()) if val_dir.is_dir() else 0
+    small_val = n_val < SMALL_VAL_IMAGES
     model.train(
         data=str(data_yaml),
         epochs=epochs,
@@ -53,7 +61,7 @@ def train_student(
         batch=8 if on_cpu else 16,
         device=device,
         workers=(min(4, (os.cpu_count() or 1) // 2) if (os.cpu_count() or 1) > 4 else 0) if on_cpu else 4,
-        patience=max(10, epochs // 4),
+        patience=epochs + 1 if small_val else max(10, epochs // 4),  # epochs + 1: never stops early
         project=str(out_dir),
         name="run",
         exist_ok=True,
@@ -64,7 +72,7 @@ def train_student(
     )
     train_seconds = time.time() - t0
     run_dir = out_dir / "run"
-    best = run_dir / "weights" / "best.pt"
+    best = run_dir / "weights" / ("last.pt" if small_val else "best.pt")
     if not best.exists():
         best = run_dir / "weights" / "last.pt"
 
@@ -85,6 +93,7 @@ def train_student(
         "train_seconds": round(train_seconds, 1),
         "device": device,
         "epochs_requested": epochs,
+        "kept": "last epoch" if small_val else "best epoch",
         "val": {
             "map50": float(box.map50),
             "map50_95": float(box.map),

@@ -65,6 +65,15 @@ export default function ProjectLayout() {
   const stepsNav = useRef<HTMLElement>(null);
   // Re-run the fade-in only when switching steps, not when moving between review images.
   const stepKey = useLocation().pathname.split("/")[3] ?? "";
+  const projectName = project.data?.name;
+  useEffect(() => {
+    if (!projectName) return;
+    document.title = `${projectName} · VisionCraft`;
+    return () => {
+      document.title = "VisionCraft: describe it, get an object detector";
+    };
+  }, [projectName]);
+
   // On narrow screens the step bar scrolls sideways: keep the current step in view.
   const ready = !!project.data;
   useEffect(() => {
