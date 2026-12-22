@@ -27,8 +27,9 @@ Examples
     # high quality stock photos plus 3 short video clips (free Pexels key)
     python scripts/fetch_test_images.py "soccer ball" --source pexels --videos 3 --pexels-key YOUR_KEY
 
-Then in VisionCraft: Images -> Add images -> Folder, and pick the folder (not the
-holdout folder inside it).
+Then in VisionCraft: Images -> Add images -> Folder, and pick the photo folder.
+Photos set aside with --holdout go to a separate "<folder>-holdout" folder next to it
+(and videos to "<folder>-videos"), because the Folder upload also takes subfolders.
 """
 
 from __future__ import annotations
@@ -286,7 +287,8 @@ class Downloader:
                 if digest in self.seen_hashes or self.done():
                     return
                 self.seen_hashes.add(digest)
-                path = self.out / f"{len(self.saved) + 1:04d}_{c.source}.{kind}"
+                # the hash keeps names unique, so running again never overwrites earlier photos
+                path = self.out / f"{len(self.saved) + 1:04d}_{c.source}_{digest[:8]}.{kind}"
                 path.write_bytes(data)
                 self.saved.append((path, c))
                 n = len(self.saved)
@@ -334,7 +336,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--holdout",
         type=int,
         default=0,
-        help="move this many photos to <out>/holdout, to test the trained model on photos it never saw",
+        help="move this many photos to a separate <out>-holdout folder, to test the trained model on photos it never saw",
     )
     ap.add_argument(
         "--videos", type=int, default=0, help="also download this many short video clips (Pexels key needed)"
@@ -388,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
 
     videos: list[tuple[Path, Candidate]] = []
     if a.videos:
-        vdir = a.out / "videos"
+        vdir = a.out.parent / f"{a.out.name}-videos"
         vdir.mkdir(exist_ok=True)
         print(f"- pexels videos: {a.queries[0]!r}")
         for i, c in enumerate(pexels_videos(a.queries[0], a.pexels_key, a.videos), 1):
@@ -403,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     saved = dl.saved
     held: set[Path] = set()
     if a.holdout and len(saved) > a.holdout:
-        hdir = a.out / "holdout"
+        hdir = a.out.parent / f"{a.out.name}-holdout"
         hdir.mkdir(exist_ok=True)
         picks = random.Random(a.seed).sample(range(len(saved)), a.holdout)
         for i in picks:
@@ -413,20 +415,22 @@ def main(argv: list[str] | None = None) -> int:
             saved[i] = (new, c)
             held.add(new)
 
-    with open(a.out / "credits.csv", "w", newline="", encoding="utf-8") as f:
+    with open(a.out / "credits.csv", "w", newline="", encoding="utf-8-sig") as f:  # -sig: Excel shows accents right
         w = csv.writer(f)
         w.writerow(["file", "source", "title", "creator", "license", "page"])
         for path, c in saved + videos:
-            w.writerow([path.relative_to(a.out).as_posix(), c.source, c.title, c.creator, c.license, c.page])
+            w.writerow([path.relative_to(a.out.parent).as_posix(), c.source, c.title, c.creator, c.license, c.page])
 
     print()
-    print(f"Done: {len(saved) - len(held)} photos for training in {a.out}/", end="")
-    print(f", {len(held)} set aside in {a.out / 'holdout'}/" if held else "", end="")
-    print(f", {len(videos)} clips in {a.out / 'videos'}/" if videos else "")
+    print(f"Done: {len(saved) - len(held)} photos for training in {a.out}")
+    if held:
+        print(f"      {len(held)} photos set aside for testing in {a.out.parent / (a.out.name + '-holdout')}")
+    if videos:
+        print(f"      {len(videos)} video clips in {a.out.parent / (a.out.name + '-videos')}")
     if len(saved) < a.count:
         print(f"Only found {len(saved)} usable photos. Add more search terms, or use --source pexels with a free key.")
     print("Licences and authors are listed in credits.csv.")
-    print("Next: in VisionCraft open your detector -> Images -> Add images -> Folder, and pick this folder.")
+    print(f"Next: in VisionCraft open your detector -> Images -> Add images -> Folder, and pick {a.out}")
     return 0 if saved else 1
 
 

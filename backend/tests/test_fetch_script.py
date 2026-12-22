@@ -133,19 +133,22 @@ def test_downloads_valid_unique_photos_with_credits(fetch, tmp_path):
     assert fetch.main(["soccer ball", "--count", "50", "--out", str(out), "--holdout", "5"]) == 0
 
     train = sorted(out.glob("*.jpg"))
-    held = sorted((out / "holdout").glob("*.jpg"))
+    # set aside *next to* the folder: VisionCraft's Folder upload would take subfolders too
+    held = sorted((tmp_path / "balls-holdout").glob("*.jpg"))
+    assert not any(p.is_dir() for p in out.iterdir())
     assert len(train) == 45 and len(held) == 5
     blobs = [p.read_bytes() for p in train + held]
     assert len(set(blobs)) == 50  # no duplicate pictures
     assert all(b[:3] == b"\xff\xd8\xff" for b in blobs)  # only real JPEGs, no HTML pages
 
-    with open(out / "credits.csv", encoding="utf-8") as f:
+    with open(out / "credits.csv", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 50
     assert {r["source"] for r in rows} == {"openverse", "wikimedia"}
     wiki = next(r for r in rows if r["source"] == "wikimedia")
     assert wiki["creator"] == "Mark & Co" and wiki["license"] == "CC BY-SA 4.0"
-    assert sum(r["file"].startswith("holdout/") for r in rows) == 5
+    assert sum(r["file"].startswith("balls-holdout/") for r in rows) == 5
+    assert all((tmp_path / r["file"]).is_file() for r in rows)
     # the 404'd original fell back to its thumbnail; the too-small picture was skipped
     assert any(r["title"] == "Ball 4" for r in rows)
     assert not any(r["title"] == "Ball 6" for r in rows)
@@ -166,3 +169,13 @@ def test_argument_checks(fetch):
         fetch.parse_args(["ball", "--count", "10", "--holdout", "10"])
     with pytest.raises(SystemExit):
         fetch.parse_args(["ball", "--source", "pexels", "--pexels-key", ""])
+
+
+def test_running_again_adds_without_overwriting(fetch, tmp_path):
+    out = tmp_path / "again"
+    assert fetch.main(["ball", "--count", "10", "--out", str(out), "--source", "openverse"]) == 0
+    first = {p.name: p.read_bytes() for p in out.glob("*.jpg")}
+    assert fetch.main(["ball", "--count", "10", "--out", str(out), "--source", "wikimedia"]) == 0
+    files = {p.name: p.read_bytes() for p in out.glob("*.jpg")}
+    assert len(files) == 20
+    assert all(files[name] == data for name, data in first.items())

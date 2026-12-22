@@ -128,9 +128,10 @@ needed; Pexels with a free key) into a folder you can upload with **Add images â
 python scripts/fetch_test_images.py "soccer ball" "football match" --count 300 --holdout 30
 ```
 
-It uses only the Python standard library. `--holdout 30` puts 30 photos aside in
-`holdout/` so you can test the trained model on pictures it never saw; `--videos 3` (Pexels key)
-adds short clips to try the video upload. Authors and licences are written to `credits.csv`.
+It uses only the Python standard library. `--holdout 30` puts 30 photos in a separate
+`test_images/soccer-ball-holdout/` folder so you can test the trained model on pictures it never
+saw; `--videos 3` (Pexels key) adds short clips in `test_images/soccer-ball-videos/` to try the
+video upload. Authors and licences are written to `credits.csv`.
 
 ### On your phone
 
