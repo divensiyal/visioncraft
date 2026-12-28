@@ -88,7 +88,9 @@ def http_get(
             with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=timeout) as r:
                 if max_bytes is not None and int(r.headers.get("Content-Length") or 0) > max_bytes:
                     raise ValueError("file too large")
-                data = r.read(max_bytes + 1 if max_bytes is not None else -1)
+                # read() with no size, never read(-1): before Python 3.12, read(-1) on a chunked reply
+                # keeps the chunk markers in the data and corrupts JSON (seen with Anaconda on Windows).
+                data = r.read(max_bytes + 1) if max_bytes is not None else r.read()
                 if max_bytes is not None and len(data) > max_bytes:
                     raise ValueError("file too large")
                 return data

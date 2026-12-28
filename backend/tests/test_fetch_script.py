@@ -179,3 +179,34 @@ def test_running_again_adds_without_overwriting(fetch, tmp_path):
     files = {p.name: p.read_bytes() for p in out.glob("*.jpg")}
     assert len(files) == 20
     assert all(files[name] == data for name, data in first.items())
+
+
+class ChunkedJson(BaseHTTPRequestHandler):
+    """Sends JSON in 16 KB chunks, like Openverse and Wikimedia do behind their CDNs."""
+
+    protocol_version = "HTTP/1.1"
+    body = json.dumps({"results": [{"title": "x" * 100} for _ in range(400)]}).encode()
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for i in range(0, len(self.body), 16384):
+            part = self.body[i : i + 16384]
+            self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+
+
+def test_reads_chunked_json_on_every_python(fetch):
+    # Python before 3.12 corrupted chunked replies read with read(-1) ("Invalid control character").
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedJson)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        data = fetch.get_json(f"http://127.0.0.1:{srv.server_address[1]}/")
+        assert len(data["results"]) == 400
+    finally:
+        srv.shutdown()
