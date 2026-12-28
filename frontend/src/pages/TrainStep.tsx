@@ -102,7 +102,7 @@ export default function TrainStep() {
             <dt>Held out for testing</dt>
             <dd>{s.gold ? `${s.gold} of your checked images` : "chosen when training starts"}</dd>
           </dl>
-          {s.trainable_images < 100 && (
+          {s.trainable_images > 0 && s.trainable_images < 100 && (
             <p className="small notice">
               {s.trainable_images} images is a small dataset, so expect a rough model. 150 to 500 photos of the scenes you care about, with
               the objects at the sizes you will see them, make a big difference.

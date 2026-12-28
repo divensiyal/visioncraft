@@ -302,3 +302,19 @@ def test_dataset_refuses_when_nothing_was_found(client, tmp_path):
             build_dataset(db, db.get(Project, pid), tmp_path / "ds")
     r = client.get(f"/api/projects/{pid}/export/yolo", headers=WS)
     assert r.status_code == 400 and "nothing to learn from" in r.json()["detail"]
+
+
+def test_empty_replies_carry_no_content_type(client):
+    """204 replies must not claim to be JSON: CDNs (Cloudflare in front of Render) then
+    compress the empty body, and strict proxies reject that, so the browser reports
+    "Failed to fetch" although the delete succeeded."""
+    r = client.post("/api/projects", json={"name": "Empty", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    img = client.post(
+        f"/api/projects/{pid}/images", files=[("files", ("e.png", _png((1, 2, 3)), "image/png"))], headers=WS
+    ).json()["created"][0]
+    for url in (f"/api/images/{img['id']}", f"/api/projects/{pid}"):
+        r = client.delete(url, headers={**WS, "Accept-Encoding": "gzip, br"})
+        assert r.status_code == 204
+        assert "content-type" not in r.headers and "content-encoding" not in r.headers
+        assert r.content == b""

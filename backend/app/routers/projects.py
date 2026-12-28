@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -167,7 +167,7 @@ def put_classes(body: list[ClassIn], p: Project = Depends(get_project), db: Sess
     return project_out(db, p)
 
 
-@router.delete("/{project_id}", status_code=204)
+@router.delete("/{project_id}", status_code=204, response_class=Response)
 def delete_project(background: BackgroundTasks, p: Project = Depends(get_project), db: Session = Depends(get_db)):
     """Remove the project from the database right away; its files are cleaned up after
     the response is sent (a slow or failing storage service can't block the delete)."""
