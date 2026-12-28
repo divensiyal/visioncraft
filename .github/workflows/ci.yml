@@ -22,7 +22,8 @@ jobs:
     # so check it on the versions they are likely to have.
     runs-on: ubuntu-latest
     strategy:
-      matrix: { python: ["3.9", "3.10", "3.11"] }
+      fail-fast: false
+      matrix: { python: ["3.10", "3.11"] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
