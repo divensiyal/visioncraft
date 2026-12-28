@@ -286,7 +286,7 @@ def _delete_images(db: Session, project: Project, images: list[Image]) -> list[s
     return keys
 
 
-@router.delete("/images/{image_id}", status_code=204)
+@router.delete("/images/{image_id}", status_code=204, response_class=Response)
 def delete_image(background: BackgroundTasks, img: Image = Depends(get_image), db: Session = Depends(get_db)):
     _ensure_no_active_job(db, img.project_id)
     keys = _delete_images(db, img.project, [img])

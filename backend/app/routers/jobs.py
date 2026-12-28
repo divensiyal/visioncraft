@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -152,7 +152,7 @@ def get_model_info(m: TrainedModel = Depends(get_model)):
     return model_out(m)
 
 
-@router.delete("/models/{model_id}", status_code=204)
+@router.delete("/models/{model_id}", status_code=204, response_class=Response)
 def delete_model(background: BackgroundTasks, m: TrainedModel = Depends(get_model), db: Session = Depends(get_db)):
     prefix = f"projects/{m.project_id}/models/{m.id}"
     db.delete(m)
