@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import logging
-import urllib.error
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
@@ -14,7 +12,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .. import webphotos
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_image, get_project
@@ -23,7 +20,6 @@ from ..services import consensus_for, project_settings, refresh_audit_sample, re
 from ..storage import get_storage, safe_delete_keys
 
 router = APIRouter(prefix="/api", tags=["images"])
-log = logging.getLogger("visioncraft.images")
 
 MAX_SIDE = 2048
 THUMB = 360
@@ -124,56 +120,6 @@ async def upload_images(
         count += 1
     db.commit()
     return {"created": [image_out(i) for i in created], "skipped": skipped}
-
-
-class ImportIn(BaseModel):
-    query: str = Field(min_length=2, max_length=80)
-    want: int = Field(default=25, ge=1, le=50)
-    cursor: str | None = Field(default=None, max_length=40)
-
-
-@router.post("/projects/{project_id}/images/import")
-def import_web_photos(body: ImportIn, p: Project = Depends(get_project), db: Session = Depends(get_db)):
-    """Add free photos from Wikimedia Commons (then Openverse) that match ``query``.
-
-    Each call reads one page of search results and adds at most ``want`` photos, then
-    returns ``cursor`` for the next page (null when nothing is left). The browser calls
-    again until it has as many as the person asked for.
-    """
-    try:
-        source, _ = webphotos.parse_cursor(body.cursor)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    query = " ".join(body.query.split())
-    out = {"created": [], "credits": [], "skipped": 0, "source": webphotos.SOURCE_NAMES[source], "note": None}
-    try:
-        found, cursor = webphotos.search(query, body.cursor)
-    except Exception as e:  # noqa: BLE001 - a source that is down or rate-limited is skipped
-        log.warning("photo search on %s failed: %s", source, e)
-        busy = isinstance(e, urllib.error.HTTPError) and e.code == 429
-        name = webphotos.SOURCE_NAMES[source]
-        out["note"] = (
-            f"{name} is busy right now, so it was skipped." if busy else f"{name} didn't answer, so it was skipped."
-        )
-        return {**out, "cursor": webphotos.next_source(source)}
-
-    s = get_settings()
-    room = s.max_images_per_project - _image_count(db, p)
-    if room <= 0:
-        return {**out, "cursor": None, "note": "This detector already has the most images allowed."}
-    want = min(body.want, room)
-    for photo, data in webphotos.download_all(found, s.max_upload_mb * 1024 * 1024):
-        if len(out["created"]) >= want:
-            break
-        name = photo.title or f"{photo.source} photo.jpg"
-        result = _add_image(db, p, name, data)
-        if isinstance(result, str):
-            out["skipped"] += 1
-            continue
-        out["created"].append(result)
-        out["credits"].append({"image_id": result.id, **photo.credit()})
-    db.commit()
-    return {**out, "created": [image_out(i) for i in out["created"]], "cursor": cursor}
 
 
 @router.get("/projects/{project_id}/images")

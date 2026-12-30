@@ -9,7 +9,7 @@ export interface EditorBox {
   y1: number;
   x2: number;
   y2: number;
-  /** kept = will be saved; suggested = a doubtful teacher proposal awaiting a decision */
+  /** suggested = a guess of the labelling models, drawn in red; saved like the others unless deleted */
   kind: "kept" | "suggested";
   conf?: number;
   votes?: number;
@@ -123,7 +123,7 @@ export default function BoxEditor({
   const hs = Math.max(W, H) / 110; // handle size in image px
 
   return (
-    <div className="canvas">
+    <div className="canvas" style={{ "--ratio": W / H } as React.CSSProperties}>
       <img src={src} alt="" draggable={false} style={{ aspectRatio: `${W} / ${H}` }} />
       <svg
         ref={svg}
@@ -137,7 +137,7 @@ export default function BoxEditor({
         aria-label={`${boxes.length} boxes. Drag on empty space to draw a box.`}
       >
         {boxes.map((b) => {
-          const c = b.kind === "suggested" ? "var(--grease)" : color(b.class_id);
+          const c = b.kind === "suggested" ? "var(--look)" : color(b.class_id);
           const sel = b.key === selected;
           const x = b.x1 * W;
           const y = b.y1 * H;

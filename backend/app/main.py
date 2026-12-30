@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,18 +17,31 @@ from . import __version__
 from .config import get_settings
 from .core.teachers import PRESET_INFO
 from .core.trainer import EPOCH_PRESETS
-from .db import init_db
+from .db import init_db, session_scope
 from .jobs import recover_interrupted
 from .routers import images, jobs, projects
+from .services import upgrade_old_thresholds
 from .workers.base import get_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("visioncraft")
+
+
+def _upgrade_projects() -> None:
+    try:
+        with session_scope() as db:
+            n = upgrade_old_thresholds(db)
+        if n:
+            log.info("moved %d detectors to the current label thresholds", n)
+    except Exception:  # noqa: BLE001 - the app works without it, so never block the start
+        log.exception("could not upgrade old label thresholds")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     recover_interrupted()
+    threading.Thread(target=_upgrade_projects, daemon=True).start()
     yield
 
 

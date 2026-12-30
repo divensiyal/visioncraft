@@ -19,7 +19,7 @@ export function PhoneLinkButton({ path, label = "Open on phone", className = "bt
   );
 }
 
-function PhoneLinkDialog({ path, onClose }: { path: string; onClose: () => void }) {
+export function PhoneLinkDialog({ path, onClose }: { path: string; onClose: () => void }) {
   const link = useMemo(() => workspaceLink(path), [path]);
   const svg = useMemo(() => renderSVG(link, { ecc: "M", border: 2, pixelSize: 8, blackColor: "#1e252b", whiteColor: "#ffffff" }), [link]);
   const [copied, setCopied] = useState(false);
@@ -31,10 +31,10 @@ function PhoneLinkDialog({ path, onClose }: { path: string; onClose: () => void 
         <div className="qr" role="img" aria-label="QR code with your private link" dangerouslySetInnerHTML={{ __html: svg }} />
         <div className="stack" style={{ gap: "0.6rem" }}>
           <p className="small muted">
-            Point your phone’s camera at the code. Your detectors open there, and on the <strong>Deploy</strong> step you can use the live
-            camera or take a photo.
+            Point your phone’s camera at the code. Your detectors open there, and under <strong>Use</strong> you can take a photo or
+            use the live camera.
           </p>
-          <div className="row" style={{ gap: "0.4rem" }}>
+          <div className="row tight">
             <button
               className="btn secondary small"
               onClick={async () => {

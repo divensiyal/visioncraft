@@ -1,31 +1,32 @@
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CheckSquare, Film, FolderOpen, Globe, ImagePlus, Images, Plus, Trash2, Upload, X } from "lucide-react";
+import { Check, Film, FolderOpen, Globe, Images, Trash2, X } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Progress } from "../components/bits";
-import { Dialog, Menu, MenuItem } from "../components/ui";
+import { Dialog, Menu, MenuItem, Segmented } from "../components/ui";
 import { api, fileUrl, type ImageItem, type Status } from "../lib/api";
-import { deleteImagesWithUndo, useHiddenImages } from "../lib/deletes";
 import { filesFromDrop, framesFromVideo, isImage, isVideo, shrinkForUpload } from "../lib/media";
 import { toast } from "../lib/toast";
+import { deleteImages, useHidden } from "../lib/undo";
+import { downloadPhotos, searchPhotos } from "../lib/webphotos";
 import { useProject } from "./ProjectLayout";
 
 const FILTERS: { key: "" | Status; label: string }[] = [
   { key: "", label: "All" },
-  { key: "needs_review", label: "Needs a look" },
+  { key: "needs_review", label: "To check" },
   { key: "new", label: "Not labelled" },
-  { key: "auto_accepted", label: "Auto-accepted" },
-  { key: "reviewed", label: "Checked" },
-  { key: "excluded", label: "Excluded" },
+  { key: "auto_accepted", label: "Labelled" },
+  { key: "reviewed", label: "Checked by you" },
+  { key: "excluded", label: "Left out" },
 ];
 
 const STATUS_TEXT: Record<Status, string> = {
   new: "Not labelled",
-  needs_review: "Needs a look",
-  auto_accepted: "Auto-accepted",
+  needs_review: "To check",
+  auto_accepted: "Labelled",
   reviewed: "Checked by you",
-  excluded: "Excluded",
+  excluded: "Left out of training",
 };
 
 const PAGE = 120;
@@ -34,7 +35,6 @@ const PARALLEL_UPLOADS = 2;
 const FRAME_CHOICES = [30, 60, 120];
 const ANIMATE_UP_TO = 300; // above this many tiles, skip the layout animation on delete
 const FIND_CHOICES = [50, 100, 200, 300];
-const FIND_PER_CALL = 25; // photos the server adds per request, so each call stays short
 
 interface UploadState {
   done: number;
@@ -53,7 +53,7 @@ interface UploadState {
 export default function ImagesStep() {
   const { project, activeJob, refresh } = useProject();
   const qc = useQueryClient();
-  const hidden = useHiddenImages();
+  const hidden = useHidden();
   const [filter, setFilter] = useState<"" | Status>("");
   const [upload, setUpload] = useState<UploadState | null>(null);
   const [framesPerVideo, setFramesPerVideo] = useState(60);
@@ -63,6 +63,7 @@ export default function ImagesStep() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string | null>(null);
   const stopUpload = useRef(false);
+  const stopFind = useRef<AbortController | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -132,7 +133,7 @@ export default function ImagesStep() {
   const remove = useCallback(
     (ids: string[]) => {
       if (!ids.length) return;
-      deleteImagesWithUndo(qc, project.id, ids, { animate: itemsRef.current.length <= ANIMATE_UP_TO });
+      deleteImages(qc, project.id, ids, { animate: itemsRef.current.length <= ANIMATE_UP_TO });
       setSelected(new Set());
       setSelectMode(false);
     },
@@ -251,7 +252,7 @@ export default function ImagesStep() {
     show();
     refreshGrid(true);
   }
-  // Free photos from Wikimedia Commons / Openverse, added by the server a page at a time.
+  // Free photos from Wikimedia Commons / Openverse, a page of search results at a time.
   async function findOnline(query: string, target: number) {
     setFindOpen(false);
     if (uploading.current) {
@@ -260,38 +261,48 @@ export default function ImagesStep() {
     }
     stopUpload.current = false;
     uploading.current = true;
+    const abort = new AbortController();
+    stopFind.current = abort;
     const state: UploadState = { done: 0, total: target, added: 0, skipped: [], notes: [], verb: `Finding photos of “${query}”:` };
     const sources = new Set<string>();
     const show = () => setUpload({ ...state, notes: [...state.notes!] });
     show();
-    let cursor: string | null = null;
-    let calls = 0;
-    do {
-      try {
-        const r = await api.importPhotos(project.id, { query, want: Math.min(FIND_PER_CALL, target - state.added), cursor });
-        state.added += r.created.length;
-        state.done = state.added;
-        if (r.created.length) sources.add(r.source);
-        if (r.note && !state.notes!.includes(r.note)) state.notes!.push(r.note);
-        cursor = r.cursor;
-      } catch (e) {
-        state.notes!.push(`Stopped early: ${(e as Error).message}`);
-        break;
+    try {
+      search: for await (const page of searchPhotos(query, abort.signal)) {
+        if (page.problem) state.notes!.push(page.problem);
+        for (let i = 0; i < page.photos.length; i += BATCH) {
+          const files = await downloadPhotos(page.photos.slice(i, i + BATCH), abort.signal);
+          if (abort.signal.aborted) break search;
+          if (!files.length) continue;
+          const small = await Promise.all(files.map(shrinkForUpload));
+          const r = await api.upload(project.id, small.slice(0, target - state.added));
+          state.added += r.created.length;
+          state.done = state.added;
+          if (r.created.length) sources.add(page.source);
+          show();
+          refreshGrid();
+          if (state.added >= target) break search;
+          if (r.skipped.some((x) => x.reason.includes("limit"))) {
+            state.notes!.push("This detector has reached the most photos allowed.");
+            break search;
+          }
+        }
       }
-      show();
-      refreshGrid();
-    } while (cursor && state.added < target && !stopUpload.current && ++calls < 60);
-    if (!stopUpload.current && state.added < target) {
+    } catch (e) {
+      state.notes!.push(`Stopped early: ${(e as Error).message}`);
+    }
+    const stopped = abort.signal.aborted;
+    if (!stopped && state.added < target) {
       state.notes!.push(
         state.added
-          ? `That's every usable photo these sites have for “${query}”. Search again with other words (e.g. “football”) for more.`
-          : `No usable photos found for “${query}”. Try simpler words, like “ball” or “football”.`,
+          ? `Those are all the usable photos for “${query}”. Search again with other words for more.`
+          : `No usable photos found for “${query}”. Try simpler words.`,
       );
     }
     state.from = [...sources].join(" and ");
     uploading.current = false;
     state.finished = true;
-    state.stopped = stopUpload.current;
+    state.stopped = stopped;
     show();
     refreshGrid(true);
   }
@@ -350,140 +361,124 @@ export default function ImagesStep() {
 
   const noImagesAtAll = s.total === 0 && !images.isLoading && !busy;
 
+  const singleFilter = FILTERS.filter((f) => f.key && counts[f.key] > 0).length < 2 && !filter;
+  const unlabelled = s.by_status.new;
+
   return (
-    <div className="images-step">
+    <>
       <input ref={photoInput} type="file" accept="image/*" multiple hidden onChange={onPicked} />
       <input ref={videoInput} type="file" accept="video/*" multiple hidden onChange={onPicked} />
       <input ref={folderInput} type="file" multiple hidden onChange={onPicked} />
+      <FindPhotosDialog open={findOpen} defaultQuery={project.classes[0]?.name ?? ""} onClose={() => setFindOpen(false)} onFind={(q, n) => void findOnline(q, n)} />
 
       {dragging && (
         <div className="drop-overlay" aria-hidden>
-          <div>
-            <Upload size={28} />
-            <strong>Drop to upload</strong>
-            <span>Photos, folders or videos</span>
-          </div>
+          <strong>Drop to add</strong>
         </div>
       )}
 
       {noImagesAtAll ? (
-        <section className="first-upload">
-          <ImagePlus size={36} strokeWidth={1.5} className="faint" />
-          <h2>Add the photos to learn from</h2>
-          <p className="muted">Drag photos, a folder or a video anywhere on this page, or pick them. 50 to 500 images of the scenes you care about works well.</p>
-          <div className="row" style={{ justifyContent: "center" }}>
-            <button className="btn secondary" onClick={() => setFindOpen(true)}>
-              <Globe size={17} /> Find photos online
-            </button>
-            <button className="btn" onClick={() => pick(photoInput)}>
-              <Images size={17} /> Photos
-            </button>
-            <button className="btn secondary" onClick={() => pick(folderInput)}>
-              <FolderOpen size={17} /> Folder
-            </button>
-            <button className="btn secondary" onClick={() => pick(videoInput)}>
-              <Film size={17} /> Video
-            </button>
-          </div>
-          <p className="small faint">
-            Videos become{" "}
-            <select aria-label="Photos to take from each video" value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))} className="inline-select">
-              {FRAME_CHOICES.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>{" "}
-            evenly spaced photos. Duplicates are skipped and phone photos are turned upright.
+        <section className="intro">
+          <h1>Add some photos to learn from.</h1>
+          <p className="lede">
+            Drop photos, a folder or a video anywhere on this page. 100 to 300 photos of the places you’ll use it in work best.
           </p>
+          <div className="row actions">
+            <button className="btn big" onClick={() => pick(photoInput)}>
+              Choose photos
+            </button>
+            <span className="examples">
+              or add{" "}
+              <button className="link" onClick={() => pick(folderInput)}>
+                a folder
+              </button>
+              <button className="link" onClick={() => pick(videoInput)}>
+                a video
+              </button>
+              <button className="link" onClick={() => setFindOpen(true)}>
+                free photos from the web
+              </button>
+            </span>
+          </div>
         </section>
       ) : (
-        <div className="toolbar">
-          <div className="filters" role="tablist" aria-label="Filter images">
-            {FILTERS.filter((f) => f.key === "" || f.key === filter || counts[f.key] > 0).map((f) => (
-              <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? "on" : ""} onClick={() => setFilter(f.key)}>
-                {f.key && <span className={`dot ${f.key}`} aria-hidden />}
-                {f.label}
-                <span className="count num">{counts[f.key] ?? 0}</span>
+        <header className="page-head">
+          <h1 className="num">
+            {s.total} photo{s.total === 1 ? "" : "s"}
+          </h1>
+          <div className="row">
+            {selecting ? (
+              <button className="btn ghost" onClick={clearSelection}>
+                Cancel
               </button>
-            ))}
-          </div>
-          <div className="row" style={{ gap: "0.5rem" }}>
-            <button className={`btn ghost ${selecting ? "on" : ""}`} onClick={() => (selecting ? clearSelection() : setSelectMode(true))} disabled={!items.length}>
-              <CheckSquare size={17} /> {selecting ? "Done" : "Select"}
-            </button>
-            <Menu
-              label="Add images"
-              className="btn"
-              disabled={busy}
-              trigger={
-                <>
-                  <Plus size={17} /> Add images
-                </>
-              }
-            >
-              {(close) => (
-                <>
-                  <MenuItem
-                    icon={<Images size={17} />}
-                    hint="Select many with Ctrl+A / Cmd+A"
-                    onClick={() => {
-                      close();
-                      pick(photoInput);
-                    }}
-                  >
-                    Photos
-                  </MenuItem>
-                  <MenuItem
-                    icon={<FolderOpen size={17} />}
-                    hint="Includes subfolders"
-                    onClick={() => {
-                      close();
-                      pick(folderInput);
-                    }}
-                  >
-                    Folder
-                  </MenuItem>
-                  <MenuItem
-                    icon={<Film size={17} />}
-                    hint={`Becomes ${framesPerVideo} photos`}
-                    onClick={() => {
-                      close();
-                      pick(videoInput);
-                    }}
-                  >
-                    Video
-                  </MenuItem>
-                  <MenuItem
-                    icon={<Globe size={17} />}
-                    hint="Free photos from Wikimedia Commons"
-                    onClick={() => {
-                      close();
-                      setFindOpen(true);
-                    }}
-                  >
-                    Find photos online
-                  </MenuItem>
-                  <label className="menu-row small muted">
-                    Photos per video
-                    <select value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))} className="inline-select">
-                      {FRAME_CHOICES.map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <p className="menu-foot small faint">Tip: you can also drop files anywhere on this page.</p>
-                </>
-              )}
+            ) : (
+              <button className="btn ghost" onClick={() => setSelectMode(true)} disabled={!items.length}>
+                Select
+              </button>
+            )}
+            <Menu label="Add photos" disabled={busy} trigger="Add photos">
+              {(close) => {
+                const go = (run: () => void) => () => {
+                  close();
+                  run();
+                };
+                return (
+                  <>
+                    <MenuItem icon={<Images size={17} />} onClick={go(() => pick(photoInput))}>
+                      Choose photos
+                    </MenuItem>
+                    <MenuItem icon={<FolderOpen size={17} />} onClick={go(() => pick(folderInput))}>
+                      Choose a folder
+                    </MenuItem>
+                    <MenuItem icon={<Film size={17} />} onClick={go(() => pick(videoInput))}>
+                      Take photos from a video
+                    </MenuItem>
+                    <MenuItem icon={<Globe size={17} />} onClick={go(() => setFindOpen(true))}>
+                      Find free photos on the web
+                    </MenuItem>
+                    <label className="menu-row">
+                      Photos per video
+                      <select value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))}>
+                        {FRAME_CHOICES.map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                );
+              }}
             </Menu>
+            {unlabelled > 0 && !busy && !activeJob && (
+              <Link className="btn" to="label">
+                Label {unlabelled === s.total ? "them" : `${unlabelled} new`}
+              </Link>
+            )}
           </div>
-        </div>
+        </header>
       )}
 
-      {upload && <UploadPanel upload={upload} onStop={() => (stopUpload.current = true)} onClose={() => setUpload(null)} />}
-      <FindPhotosDialog open={findOpen} defaultQuery={project.classes[0]?.name ?? ""} onClose={() => setFindOpen(false)} onFind={(q, n) => void findOnline(q, n)} />
+      {upload && (
+        <UploadPanel
+          upload={upload}
+          onStop={() => {
+            stopUpload.current = true;
+            stopFind.current?.abort();
+          }}
+          onClose={() => setUpload(null)}
+        />
+      )}
+
+      {!noImagesAtAll && !singleFilter && (
+        <div className="filters" role="tablist" aria-label="Filter photos">
+          {FILTERS.filter((f) => f.key === "" || f.key === filter || counts[f.key] > 0).map((f) => (
+            <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? "on" : ""} onClick={() => setFilter(f.key)}>
+              {f.label} <span className="num">{counts[f.key] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {!noImagesAtAll &&
         (images.isLoading ? (
@@ -493,9 +488,7 @@ export default function ImagesStep() {
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="empty-state">
-            <p>{filter ? `No images are “${STATUS_TEXT[filter as Status].toLowerCase()}” right now.` : "No images yet."}</p>
-          </div>
+          <p className="muted">{filter ? "None right now." : "Your photos will show up here."}</p>
         ) : (
           <div className={`tiles ${selecting ? "selecting" : ""} ${images.isPlaceholderData ? "stale" : ""}`}>
             {items.map((img) => (
@@ -504,77 +497,52 @@ export default function ImagesStep() {
           </div>
         ))}
       <div ref={sentinel} />
-      {isFetchingNextPage && <p className="small faint" style={{ textAlign: "center" }}>Loading more…</p>}
+      {isFetchingNextPage && <p className="small faint">Loading more…</p>}
 
       {selecting && (
-        <div className="selection-bar" role="toolbar" aria-label="Selected images">
+        <div className="selection-bar" role="toolbar" aria-label="Selected photos">
           <span className="num">
             <strong>{selected.size}</strong> selected
           </span>
           {selected.size < total && (
             <button className="btn ghost small" onClick={() => void selectAll()} disabled={selectingAll}>
-              {selectingAll ? "Selecting…" : `All ${total}`}
+              {selectingAll ? "Selecting…" : `Select all ${total}`}
             </button>
           )}
-          {selected.size > 0 && (
-            <button className="btn ghost small clear" onClick={() => setSelected(new Set())}>
-              Clear
-            </button>
-          )}
-          <span className="sep" />
           <button
-            className="btn danger-solid small"
+            className="btn danger small"
             disabled={!selected.size || !canDelete}
             title={canDelete ? "Delete (Del)" : "Can’t delete while a job is running"}
             onClick={() => remove([...selected])}
           >
             <Trash2 size={15} /> Delete{selected.size ? ` ${selected.size}` : ""}
           </button>
-          <button className="btn ghost small icon" aria-label="Stop selecting" title="Stop selecting (Esc)" onClick={clearSelection}>
-            <X size={17} />
-          </button>
         </div>
       )}
-    </div>
+    </>
   );
 }
 
 function UploadPanel({ upload, onStop, onClose }: { upload: UploadState; onStop: () => void; onClose: () => void }) {
   const frac = upload.phase ? upload.phaseProgress ?? 0 : upload.total ? upload.done / upload.total : 0;
   return (
-    <div className="upload-strip">
+    <div className="upload" role="status">
       <div className="row between">
-        <span>
-          {upload.phase ? (
-            upload.phase
-          ) : upload.finished ? (
-            <>
-              <Check size={16} className="ok-ico" /> {upload.stopped ? "Stopped. " : ""}Added <strong className="num">{upload.added}</strong> image{upload.added === 1 ? "" : "s"}
-              {upload.from && <span className="muted"> from {upload.from}</span>}
-              {upload.skipped.length > 0 && <span className="muted">, {upload.skipped.length} skipped</span>}
-            </>
-          ) : (
-            <>
-              {upload.verb ?? "Uploading"} <span className="num">{upload.done}</span> of <span className="num">{upload.total}</span>
-            </>
-          )}
+        <span className="num">
+          {upload.phase ??
+            (upload.finished
+              ? `${upload.stopped ? "Stopped. " : ""}Added ${upload.added} photo${upload.added === 1 ? "" : "s"}${upload.from ? ` from ${upload.from}` : ""}${upload.skipped.length ? `, skipped ${upload.skipped.length}` : ""}.`
+              : `${upload.verb ?? "Uploading"} ${upload.done} of ${upload.total}`)}
         </span>
-        <span className="row" style={{ gap: "0.35rem" }}>
-          {upload.finished && upload.added > 0 && (
-            <Link className="btn small" to="label">
-              Auto-label them
-            </Link>
-          )}
-          {upload.finished ? (
-            <button className="btn ghost small icon" aria-label="Close" onClick={onClose}>
-              <X size={16} />
-            </button>
-          ) : (
-            <button className="btn ghost small" onClick={onStop}>
-              Stop
-            </button>
-          )}
-        </span>
+        {upload.finished ? (
+          <button className="btn ghost small icon" aria-label="Close" onClick={onClose}>
+            <X size={16} />
+          </button>
+        ) : (
+          <button className="btn ghost small" onClick={onStop}>
+            Stop
+          </button>
+        )}
       </div>
       {!upload.finished && <Progress value={frac} />}
       {upload.notes?.map((n) => (
@@ -633,20 +601,16 @@ const Thumb = memo(function Thumb({
       >
         <img ref={ref} src={fileUrl(img.thumb_url)} alt="" loading="lazy" decoding="async" className={loaded ? "loaded" : ""} onLoad={() => setLoaded(true)} />
         <span className="tile-info" aria-hidden>
-          <span className="tile-name">{img.filename}</span>
-          <span>
-            {STATUS_TEXT[img.status]}
-            {boxes && ` · ${boxes}`}
-          </span>
+          {STATUS_TEXT[img.status]}
+          {boxes && `, ${boxes}`}
         </span>
       </Link>
-      {img.status !== "new" && img.status !== "excluded" && <span className={`tile-dot dot ${img.status}`} title={STATUS_TEXT[img.status]} />}
-      {img.status === "excluded" && <span className="tile-pill">Excluded</span>}
+      {img.status === "needs_review" && <span className="tile-dot" title={STATUS_TEXT[img.status]} />}
       <button className="tile-check" aria-label={selected ? `Deselect ${img.filename}` : `Select ${img.filename}`} aria-pressed={selected} onClick={(e) => onToggle(img.id, e.shiftKey)}>
         <Check size={14} strokeWidth={3} />
       </button>
       {canDelete && !selecting && (
-        <button className="tile-del" title="Delete image" aria-label={`Delete ${img.filename}`} onClick={() => onDelete(img.id)}>
+        <button className="tile-del" title="Delete" aria-label={`Delete ${img.filename}`} onClick={() => onDelete(img.id)}>
           <Trash2 size={15} />
         </button>
       )}
@@ -662,10 +626,9 @@ function FindPhotosDialog({ open, defaultQuery, onClose, onFind }: { open: boole
   }, [open, defaultQuery]);
   const q = query.trim();
   return (
-    <Dialog open={open} title="Find photos online" onClose={onClose}>
+    <Dialog open={open} title="Find free photos on the web" onClose={onClose}>
       <form
         className="stack"
-        style={{ gap: "0.9rem" }}
         onSubmit={(e) => {
           e.preventDefault();
           if (q.length >= 2) onFind(q, count);
@@ -673,27 +636,22 @@ function FindPhotosDialog({ open, defaultQuery, onClose, onFind }: { open: boole
       >
         <label className="field">
           Photos of
-          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. soccer ball" maxLength={80} autoFocus />
+          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="soccer ball" maxLength={80} autoFocus />
         </label>
-        <label className="field">
+        <div className="field">
           How many
-          <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
-            {FIND_CHOICES.map((n) => (
-              <option key={n} value={n}>
-                Up to {n}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Segmented label="How many" value={count} onChange={setCount} options={FIND_CHOICES.map((n) => ({ value: n, label: String(n) }))} />
+        </div>
         <p className="small muted">
-          Free photos from Wikimedia Commons and Openverse, shared under Creative Commons licences. Handy for trying VisionCraft out. For a detector you rely on, photos of your own scenes work best.
+          They come from Wikimedia Commons and Openverse, under Creative Commons licences. Good for trying things out; your own photos make a
+          better detector.
         </p>
-        <div className="row" style={{ justifyContent: "flex-end", gap: "0.5rem" }}>
+        <div className="row end">
           <button type="button" className="btn ghost" onClick={onClose}>
             Cancel
           </button>
           <button type="submit" className="btn" disabled={q.length < 2}>
-            <Globe size={17} /> Find photos
+            Find photos
           </button>
         </div>
       </form>

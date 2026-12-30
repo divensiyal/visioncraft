@@ -215,3 +215,22 @@ def test_small_validation_sets_train_to_the_end(tmp_path, monkeypatch, n_val, ex
     assert calls["loaded"][-1] == expect_weights
     assert (tmp_path / "out" / "model.pt").read_bytes() == expect_weights.split(".")[0].encode()
     assert out["kept"] == ("last epoch" if n_val < 10 else "best epoch")
+
+
+def test_each_model_gets_its_own_confidence_cutoff():
+    from types import SimpleNamespace
+
+    from app.core.trainer import DEFAULT_CONF, best_confidence
+
+    px = np.linspace(0, 1, 1000)
+
+    def curve(center, width=0.2):
+        return np.exp(-(((px - center) / width) ** 2))[None]
+
+    assert abs(best_confidence(SimpleNamespace(px=px, f1_curve=curve(0.42))) - 0.42) < 0.02
+    spiky = curve(0.3)
+    spiky[0, 900] = 3  # one lucky threshold must not win over a broad top
+    assert abs(best_confidence(SimpleNamespace(px=px, f1_curve=spiky)) - 0.3) < 0.05
+    assert best_confidence(SimpleNamespace(px=px, f1_curve=curve(0.02))) == 0.15  # clamped
+    assert best_confidence(SimpleNamespace(px=px, f1_curve=curve(0.95))) == 0.6
+    assert best_confidence(SimpleNamespace(px=[], f1_curve=[])) == DEFAULT_CONF

@@ -27,7 +27,7 @@ def _now() -> datetime:
 
 DEFAULT_PROJECT_SETTINGS = {
     "preset": "balanced",  # fast | balanced | thorough
-    "accept_threshold": 0.55,  # fused confidence >= this -> auto-accept box
+    "accept_threshold": 0.35,  # fused confidence >= this -> auto-accept box (docs/BENCHMARKS.md, section 3)
     "reject_threshold": 0.12,  # fused confidence <  this -> drop box (tuned on COCO128, docs/BENCHMARKS.md)
     "audit_rate": 0.10,  # share of auto-accepted images spot-checked (min 10 images)
     "imgsz": 640,

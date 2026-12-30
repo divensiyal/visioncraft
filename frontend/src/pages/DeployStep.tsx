@@ -1,51 +1,56 @@
 import { useQuery } from "@tanstack/react-query";
-import { Camera, Image as ImageIcon, Video } from "lucide-react";
+import { Camera, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { Progress } from "../components/bits";
+import { pct, Progress } from "../components/bits";
 import { PhoneLinkButton } from "../components/PhoneLink";
+import { Segmented } from "../components/ui";
 import { API_BASE, api, fileUrl, type TrainedModel } from "../lib/api";
+import { toast } from "../lib/toast";
+import { useHidden } from "../lib/undo";
 import { Detector, type Detection } from "../lib/detector";
 import { useProject } from "./ProjectLayout";
 
 export default function DeployStep() {
   const { project } = useProject();
+  const hidden = useHidden();
   const [params, setParams] = useSearchParams();
   const models = useQuery({ queryKey: ["models", project.id], queryFn: () => api.models(project.id) });
-  const model = models.data?.find((m) => m.id === params.get("model")) ?? models.data?.[0];
+  const shown = models.data?.filter((m) => !hidden.has(m.id)) ?? [];
+  const model = shown.find((m) => m.id === params.get("model")) ?? shown[0];
 
   if (models.isLoading) return <p className="muted">Loading…</p>;
   if (!model)
     return (
-      <div className="empty-state">
-        <h2>No model yet</h2>
-        <p>Train one first. It will run right here in your browser, with nothing sent to a server.</p>
-        <Link className="btn" to="../train">
-          Go to training
-        </Link>
-      </div>
+      <section className="intro">
+        <h1>No model yet.</h1>
+        <p className="lede">Train one, then try it here on a photo or your live camera.</p>
+        <div className="row actions">
+          <Link className="btn big" to="../train">
+            Train a model
+          </Link>
+        </div>
+      </section>
     );
 
   return (
-    <div className="stack" style={{ gap: "1.5rem" }}>
-      {models.data!.length > 1 && (
-        <label className="field" style={{ maxWidth: 420 }}>
-          <span>Model</span>
-          <select value={model.id} onChange={(e) => setParams({ model: e.target.value })}>
-            {models.data!.map((m) => (
+    <>
+      <header className="page-head">
+        <h1>Try it</h1>
+        {shown.length > 1 && (
+          <select aria-label="Model" value={model.id} onChange={(e) => setParams({ model: e.target.value })}>
+            {shown.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.name} ({new Date(m.created_at).toLocaleString()})
+                {m.name}, {new Date(m.created_at).toLocaleDateString()}
               </option>
             ))}
           </select>
-        </label>
-      )}
-      <div className="playground">
-        <Playground model={model} colors={project.classes.map((c) => c.color)} />
-        <Integrate model={model} />
-      </div>
-    </div>
+        )}
+      </header>
+      <Playground key={model.id} model={model} colors={project.classes.map((c) => c.color)} />
+      <Integrate model={model} />
+    </>
   );
 }
 
@@ -55,11 +60,12 @@ function Playground({ model, colors }: { model: TrainedModel; colors: string[] }
   const [det, setDet] = useState<Detector | null>(null);
   const [loading, setLoading] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  // Small models trained on a few hundred photos are often right at 25-35% confidence;
-  // starting higher hides correct detections and makes a decent model look broken.
-  const [conf, setConf] = useState(0.25);
+  // Every model has its own best cut-off, measured at the end of training.
+  const best = model.report.student.conf ?? 0.25;
+  const [conf, setConf] = useState(best);
   const [stats, setStats] = useState<{ ms: number; fps?: number; n: number } | null>(null);
   const [camOn, setCamOn] = useState(false);
+  const [looking, setLooking] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const video = useRef<HTMLVideoElement | null>(null);
   const lastImage = useRef<HTMLImageElement | null>(null);
@@ -116,9 +122,20 @@ function Playground({ model, colors }: { model: TrainedModel; colors: string[] }
   const runImage = async (img: HTMLImageElement) => {
     if (!det) return;
     lastImage.current = img;
-    const { dets, ms } = await det.detect(img, img.naturalWidth, img.naturalHeight, confRef.current);
-    draw(img, img.naturalWidth, img.naturalHeight, dets);
-    setStats({ ms, n: dets.length });
+    draw(img, img.naturalWidth, img.naturalHeight, []); // show the photo at once, boxes follow
+    setLooking(true);
+    setStats((s) => s ?? { ms: 0, n: 0 });
+    try {
+      const { dets, ms } = await det.detect(img, img.naturalWidth, img.naturalHeight, confRef.current);
+      if (lastImage.current !== img) return; // another photo was picked meanwhile
+      draw(img, img.naturalWidth, img.naturalHeight, dets);
+      setStats({ ms, n: dets.length });
+    } catch (e) {
+      setStats(null);
+      toast.error(`Couldn’t check this photo: ${(e as Error).message}`);
+    } finally {
+      setLooking(false);
+    }
   };
 
   useEffect(() => {
@@ -180,57 +197,82 @@ function Playground({ model, colors }: { model: TrainedModel; colors: string[] }
     setCamOn(false);
     const img = new Image();
     img.onload = () => void runImage(img);
+    img.onerror = () => toast.error("This browser can’t open that file as a photo.");
     img.src = URL.createObjectURL(f);
   };
 
+  const camera = (
+    <button className={`btn ${isTouch ? "secondary" : ""}`} disabled={!det} onClick={() => setCamOn((x) => !x)}>
+      <Video size={17} /> {camOn ? "Stop camera" : "Live camera"}
+    </button>
+  );
+
   return (
-    <section className="stack">
-      <div className="row between">
-        <h3>Try it in your browser</h3>
-        <span className="small muted num">
-          {det ? `running on ${det.backend === "webgpu" ? "your GPU (WebGPU)" : "your CPU (WebAssembly)"}` : error ? "" : `loading ${(model.onnx_bytes / 1e6).toFixed(1)} MB`}
-        </span>
-      </div>
-      {!det && !error && <Progress value={loading} />}
-      {error && <p className="error">{error}</p>}
-      <div className="viewer">
-        <canvas ref={canvas} style={{ display: stats ? "block" : "none" }} />
+    <section className="playground">
+      <div
+        className={`viewer ${stats ? "" : "blank"}`}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          onFile(Array.from(e.dataTransfer.files).find((f) => f.type.startsWith("image/")));
+        }}
+      >
+        <canvas ref={canvas} hidden={!stats} />
         {!stats && (
-          <p style={{ padding: "2rem", textAlign: "center" }}>
-            {isTouch ? "Take a photo or start the live camera." : "Pick a photo or start your camera."} Nothing leaves this device.
-          </p>
+          <div className="viewer-hint">
+            {error ? (
+              <p>{error}</p>
+            ) : det ? (
+              <p>{isTouch ? "Take a photo or start the live camera." : "Drop a photo here, or start your camera."}</p>
+            ) : (
+              <>
+                <p>Loading your model, {(model.onnx_bytes / 1e6).toFixed(0)} MB</p>
+                <Progress value={loading} />
+              </>
+            )}
+          </div>
         )}
       </div>
       <div className="row between">
-        <div className="row" style={{ gap: "0.5rem" }}>
+        <div className="row">
           {isTouch && (
             <label className={`btn ${det ? "" : "disabled"}`}>
               <Camera size={17} /> Take a photo
               <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => onFile(e.target.files?.[0])} disabled={!det} />
             </label>
           )}
+          {camera}
           <label className={`btn secondary ${det ? "" : "disabled"}`}>
-            <ImageIcon size={17} /> Choose a photo
-            <input type="file" accept="image/*" hidden onChange={(e) => onFile(e.target.files?.[0])} disabled={!det} />
+            Choose a photo
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                onFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+              disabled={!det}
+            />
           </label>
-          <button className="btn secondary" disabled={!det} onClick={() => setCamOn((x) => !x)}>
-            <Video size={17} /> {camOn ? "Stop camera" : "Live camera"}
-          </button>
-          {!isTouch && <PhoneLinkButton label="Try it on your phone" />}
+          {!isTouch && <PhoneLinkButton label="Try it on your phone" className="btn ghost" />}
         </div>
         {stats && (
-          <span className="small muted num">
-            {stats.n} found in {stats.ms.toFixed(0)} ms{stats.fps ? `, ${stats.fps.toFixed(0)} fps` : ""}
+          <span className="muted num" role="status">
+            {looking
+              ? "Looking…"
+              : `${stats.n === 0 ? "Nothing found" : `${stats.n} found`} in ${stats.ms.toFixed(0)} ms${stats.fps ? `, ${stats.fps.toFixed(0)} times a second` : ""}`}
           </span>
         )}
       </div>
-      <label className="field" style={{ maxWidth: 360 }}>
+      <label className="field confidence">
         <span className="row between">
-          <span>Minimum confidence</span>
-          <span className="num">{conf.toFixed(2)}</span>
+          Show what it’s at least <span className="num">{pct(conf)} sure of</span>
         </span>
-        <input type="range" min={0.05} max={0.95} step={0.05} value={conf} onChange={(e) => setConf(Number(e.target.value))} />
+        <input type="range" min={0.05} max={0.95} step={0.01} value={conf} onChange={(e) => setConf(Number(e.target.value))} />
+        {stats?.n === 0 && !looking && conf > 0.1 && <span className="small">Slide left to see weaker guesses.</span>}
       </label>
+      <p className="muted small">This runs on your own device. Your photos and camera aren’t sent anywhere.</p>
     </section>
   );
 }
@@ -240,12 +282,11 @@ function Integrate({ model }: { model: TrainedModel }) {
   const base = API_BASE || window.location.origin;
   const endpoint = `${base}/api/models/${model.id}/predict`;
   const snippets = {
-    api: `curl -X POST "${endpoint}?conf=0.25" \\\n  -F "file=@photo.jpg"`,
+    api: `curl -X POST "${endpoint}" \\\n  -F "file=@photo.jpg"`,
     python: `import requests
 
 r = requests.post(
     "${endpoint}",
-    params={"conf": 0.25},
     files={"file": open("photo.jpg", "rb")},
 )
 for d in r.json()["detections"]:
@@ -259,36 +300,39 @@ const out = await session.run({ images: tensor });
 // classes: ${JSON.stringify(model.class_names)}`,
   };
   return (
-    <section className="stack">
-      <h3>Use it anywhere</h3>
-      <p className="small muted">
-        The model is a standard ONNX file with no post-processing step (no NMS): each row of the output is already one final detection.
-        It runs in ONNX Runtime on servers, phones, browsers and edge boards.
-      </p>
-      <div>
-        <div className="tabs" role="tablist">
-          {(
-            [
-              ["api", "HTTP"],
-              ["python", "Python"],
-              ["browser", "JavaScript"],
-            ] as const
-          ).map(([k, l]) => (
-            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
-              {l}
-            </button>
-          ))}
+    <details className="options">
+      <summary>Use it in your own app</summary>
+      <div className="option">
+        <div>
+          <h3>Model file</h3>
+          <p className="muted small">ONNX runs on servers, phones and in browsers. Each row of its output is one finished detection.</p>
+        </div>
+        <div className="row tight">
+          <a className="btn secondary" href={fileUrl(model.onnx_url)} download>
+            ONNX, {(model.onnx_bytes / 1e6).toFixed(0)} MB
+          </a>
+          <a className="btn secondary" href={fileUrl(model.pt_url)} download>
+            PyTorch
+          </a>
+        </div>
+      </div>
+      <div className="option tall">
+        <div>
+          <h3>Code</h3>
+          <p className="muted small">Send a photo, get back what was found and where.</p>
+          <Segmented
+            label="Language"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "api", label: "curl" },
+              { value: "python", label: "Python" },
+              { value: "browser", label: "JavaScript" },
+            ]}
+          />
         </div>
         <pre className="code">{snippets[tab]}</pre>
       </div>
-      <div className="row">
-        <a className="btn" href={fileUrl(model.onnx_url)} download>
-          Download ONNX ({(model.onnx_bytes / 1e6).toFixed(1)} MB)
-        </a>
-        <a className="btn secondary" href={fileUrl(model.pt_url)} download>
-          PyTorch weights
-        </a>
-      </div>
-    </section>
+    </details>
   );
 }

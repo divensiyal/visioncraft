@@ -67,57 +67,7 @@ export function MenuItem({ icon, children, danger, onClick, hint }: { icon?: Rea
   );
 }
 
-/** Modal confirmation built on <dialog>, so focus trapping and Escape come for free. */
-export function ConfirmDialog({
-  open,
-  title,
-  children,
-  confirmLabel,
-  busy,
-  onConfirm,
-  onClose,
-}: {
-  open: boolean;
-  title: string;
-  children: ReactNode;
-  confirmLabel: string;
-  busy?: boolean;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = ref.current;
-    if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
-  }, [open]);
-  return (
-    <dialog
-      ref={ref}
-      className="dialog"
-      onClose={onClose}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose(); // click on the backdrop
-      }}
-    >
-      <div className="stack" style={{ gap: "0.75rem" }}>
-        <h3>{title}</h3>
-        <div className="muted">{children}</div>
-        <div className="row" style={{ justifyContent: "flex-end", marginTop: "0.5rem" }}>
-          <button className="btn ghost" onClick={onClose} autoFocus>
-            Cancel
-          </button>
-          <button className="btn danger-solid" disabled={busy} onClick={onConfirm}>
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    </dialog>
-  );
-}
-
-/** A plain modal (same mechanics as ConfirmDialog) for showing information. */
+/** A modal built on <dialog>, so focus trapping and Escape come for free. */
 export function Dialog({ open, title, children, onClose }: { open: boolean; title: string; children: ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -135,15 +85,23 @@ export function Dialog({ open, title, children, onClose }: { open: boolean; titl
         if (e.target === ref.current) onClose();
       }}
     >
-      <div className="stack" style={{ gap: "0.9rem" }}>
-        <div className="row between" style={{ flexWrap: "nowrap" }}>
-          <h3>{title}</h3>
-          <button className="btn ghost small icon" aria-label="Close" onClick={onClose}>
-            ✕
-          </button>
-        </div>
+      <div className="stack">
+        <h2>{title}</h2>
         {children}
       </div>
     </dialog>
+  );
+}
+
+/** A few choices side by side, one of them picked. */
+export function Segmented<T extends string | number>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={o.value === value} className={o.value === value ? "on" : ""} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }

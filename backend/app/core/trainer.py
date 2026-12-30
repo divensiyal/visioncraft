@@ -8,8 +8,27 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
+
 EPOCH_PRESETS = {"quick": 25, "standard": 60, "max": 120}
 SMALL_VAL_IMAGES = 10
+DEFAULT_CONF = 0.25
+
+
+def best_confidence(box) -> float:
+    """The confidence cut-off with the best balance of missed objects and false alarms.
+
+    Every model has its own: showing everything above a fixed 0.25 makes one model miss
+    objects and another see them everywhere. Clamped, because a small validation set can
+    put the peak anywhere.
+    """
+    try:
+        curve = box.f1_curve.mean(0)  # classes x thresholds -> thresholds
+        smooth = np.convolve(curve, np.ones(51) / 51, mode="same")  # a broad top beats a lucky spike
+        best = float(box.px[int(smooth.argmax())])
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return DEFAULT_CONF
+    return round(min(max(best, 0.15), 0.6), 2)
 
 
 def train_student(
@@ -42,7 +61,7 @@ def train_student(
             frac = ep / max(trainer.epochs, 1)
             m = trainer.metrics or {}
             map50 = m.get("metrics/mAP50(B)")
-            msg = f"epoch {ep}/{trainer.epochs}" + (f" - val mAP50 {map50:.3f}" if map50 is not None else "")
+            msg = f"round {ep} of {trainer.epochs}" + (f", score {map50:.0%} so far" if map50 is not None else "")
             on_progress(0.05 + 0.85 * frac, msg)
 
     model.add_callback("on_fit_epoch_end", _epoch_end)
@@ -77,7 +96,7 @@ def train_student(
         best = run_dir / "weights" / "last.pt"
 
     if on_progress:
-        on_progress(0.92, "exporting ONNX")
+        on_progress(0.92, "packing the model")
     best_model = YOLO(str(best))
     val = best_model.val(data=str(data_yaml), imgsz=imgsz, device=device, verbose=False, plots=False)
     onnx_path = Path(best_model.export(format="onnx", imgsz=imgsz, simplify=True, nms=False, dynamic=False))
@@ -99,5 +118,6 @@ def train_student(
             "map50_95": float(box.map),
             "precision": float(box.mp),
             "recall": float(box.mr),
+            "best_conf": best_confidence(box),
         },
     }

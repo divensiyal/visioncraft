@@ -9,15 +9,21 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .core.consensus import ConsensusResult, fuse
 from .core.metrics import evaluate, label_agreement, wilson_interval
+from .core.trainer import DEFAULT_CONF
 from .models import DEFAULT_PROJECT_SETTINGS, Annotation, Image, LabelClass, Project
 from .storage import get_storage
 
 TRAINABLE = ("auto_accepted", "reviewed")
+
+# Thresholds used before December 2026. Accepting only above 0.55 kept most correct boxes
+# out of training: open-vocabulary teachers are rarely that confident, even when right
+# (docs/BENCHMARKS.md, section 3).
+OLD_THRESHOLDS = {"accept_threshold": 0.55, "reject_threshold": 0.12}
 
 
 def project_settings(project: Project) -> dict:
@@ -111,6 +117,23 @@ def retriage_project(db: Session, project: Project) -> dict:
     return {"retriaged": n}
 
 
+def upgrade_old_thresholds(db: Session) -> int:
+    """Move projects that still have the old default thresholds to the current ones.
+
+    Runs at startup. The raw votes are stored, so nothing has to be labelled again, and
+    images a person checked are never touched.
+    """
+    n = 0
+    for p in list(db.scalars(select(Project))):
+        cur = p.settings or {}
+        if all(cur.get(k) == v for k, v in OLD_THRESHOLDS.items()):
+            p.settings = {**cur, **{k: DEFAULT_PROJECT_SETTINGS[k] for k in OLD_THRESHOLDS}}
+            db.commit()
+            retriage_project(db, p)
+            n += 1
+    return n
+
+
 MIN_AUDIT = 10
 
 
@@ -161,6 +184,19 @@ def preview_thresholds(db: Session, project: Project, accept: float, reject: flo
 
 
 # ---------------------------------------------------------------------------- stats
+def _usable_for_training(project: Project):
+    """SQL condition: images training can learn from right now.
+
+    An image that still waits for review counts when it has at least one sure box. Its
+    doubtful regions are blanked out in the dataset (see ``build_dataset``).
+    """
+    has_box = select(Annotation.id).where(Annotation.image_id == Image.id).correlate(Image).exists()
+    return and_(
+        Image.project_id == project.id,
+        or_(Image.status.in_(TRAINABLE), and_(Image.status == "needs_review", has_box)),
+    )
+
+
 def project_stats(db: Session, project: Project) -> dict:
     rows = db.execute(
         select(Image.status, func.count()).where(Image.project_id == project.id).group_by(Image.status)
@@ -182,17 +218,14 @@ def project_stats(db: Session, project: Project) -> dict:
         ):
             if remap_votes(votes, classes)[1]:
                 stale += 1
-    n_boxes = db.scalar(
-        select(func.count(Annotation.id))
-        .join(Image, Image.id == Annotation.image_id)
-        .where(Image.project_id == project.id, Image.status.in_(TRAINABLE))
-    )
+    usable = _usable_for_training(project)
+    n_boxes = db.scalar(select(func.count(Annotation.id)).join(Image, Image.id == Annotation.image_id).where(usable))
     return {
         "total": total,
         "by_status": {k: by_status.get(k, 0) for k in ("new", "needs_review", "auto_accepted", "reviewed", "excluded")},
         "audit_pending": audit_pending or 0,
         "stale": stale,
-        "trainable_images": by_status.get("auto_accepted", 0) + by_status.get("reviewed", 0),
+        "trainable_images": db.scalar(select(func.count(Image.id)).where(usable)) or 0,
         "trainable_boxes": n_boxes or 0,
         "gold": db.scalar(select(func.count()).where(Image.project_id == project.id, Image.split == "gold")) or 0,
     }
@@ -303,14 +336,11 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
     """Write a YOLO-format dataset (gold images excluded) and return a summary."""
     storage = get_storage()
     classes = list(project.classes)
+    settings = project_settings(project)
     cidx = {c.id: i for i, c in enumerate(classes)}
     candidates = list(
         db.scalars(
-            select(Image).where(
-                Image.project_id == project.id,
-                Image.status.in_(TRAINABLE),
-                (Image.split.is_(None)) | (Image.split != "gold"),
-            )
+            select(Image).where(_usable_for_training(project), (Image.split.is_(None)) | (Image.split != "gold"))
         )
     )
     if not candidates:
@@ -326,7 +356,7 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
     pos = [i for i in candidates if has_boxes(i)]
     empty_checked = [i for i in candidates if not has_boxes(i) and i.status == "reviewed"]
     empty_unchecked = sorted(
-        [i for i in candidates if not has_boxes(i) and i.status != "reviewed"], key=lambda i: _h(i.id)
+        [i for i in candidates if not has_boxes(i) and i.status == "auto_accepted"], key=lambda i: _h(i.id)
     )
     room = max(0, math.ceil(MAX_BACKGROUND_SHARE * len(pos)) - len(empty_checked))
     empty_kept = empty_unchecked[:room]
@@ -348,13 +378,18 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
     if not val:  # tiny datasets: validate on the training image rather than fail
         val = imgs[:1]
     splits = {"val": val, "train": train or imgs[:1]}
-    n_boxes = 0
+    n_boxes = n_blanked = 0
+    sides = []  # how big each object is, in pixels, once its photo is scaled to 640 px
     for split, items in splits.items():
         (out_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (out_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
         for img in items:
             ext = Path(img.storage_key).suffix or ".jpg"
-            storage.download_to(img.storage_key, out_dir / "images" / split / f"{img.id}{ext}")
+            dest = out_dir / "images" / split / f"{img.id}{ext}"
+            storage.download_to(img.storage_key, dest)
+            if img.status == "needs_review":
+                doubtful = consensus_for(img, classes, settings)
+                n_blanked += blank_regions(dest, doubtful.uncertain if doubtful else [], img.annotations)
             lines = []
             for a in img.annotations:
                 if a.class_id not in cidx:
@@ -363,6 +398,7 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
                 w, h = a.x2 - a.x1, a.y2 - a.y1
                 if w <= 0 or h <= 0:
                     continue
+                sides.append(640 / max(img.width, img.height) * math.sqrt(w * img.width * h * img.height))
                 lines.append(f"{cidx[a.class_id]} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
                 n_boxes += 1
             (out_dir / "labels" / split / f"{img.id}.txt").write_text("\n".join(lines))
@@ -378,9 +414,55 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
         "names": names,
         "human_images": sum(1 for i in imgs if i.status == "reviewed"),
         "auto_images": sum(1 for i in imgs if i.status == "auto_accepted"),
+        "partly_checked_images": sum(1 for i in imgs if i.status == "needs_review"),
+        "doubtful_regions_blanked": n_blanked,
+        "suggested_imgsz": suggest_imgsz(sides),
         "background_images": len(empty_checked) + len(empty_kept),
         "empty_left_out": empty_left_out,
     }
+
+
+SMALL_OBJECT = 24  # px at 640: about three cells of the finest grid YOLO looks at
+
+
+def suggest_imgsz(sides: list[float]) -> int:
+    """960 when a good share of the objects would be tiny at 640, otherwise 640 (faster)."""
+    small = sum(1 for s in sides if s < SMALL_OBJECT)
+    return 960 if sides and small / len(sides) >= 0.25 else 640
+
+
+BLANK = 114  # the grey YOLO pads images with, so the model already reads it as "no information"
+
+
+def blank_regions(path: Path, doubtful: list, keep: list) -> int:
+    """Grey out ``doubtful`` boxes in an image file, leaving the ``keep`` boxes untouched.
+
+    A doubtful box is neither a positive nor a negative example: labelling it could teach a
+    mistake, and leaving it unlabelled would teach the model that a real object is
+    background. Hiding those pixels lets the rest of the image be used without either.
+    """
+    if not doubtful:
+        return 0
+    import numpy as np
+    from PIL import Image as PILImage
+
+    with PILImage.open(path) as im:
+        px = np.array(im.convert("RGB"))
+    h, w = px.shape[:2]
+
+    def region(b) -> tuple[slice, slice]:
+        return (
+            slice(max(0, math.floor(b.y1 * h)), min(h, math.ceil(b.y2 * h))),
+            slice(max(0, math.floor(b.x1 * w)), min(w, math.ceil(b.x2 * w))),
+        )
+
+    original = px.copy()
+    for b in doubtful:
+        px[region(b)] = BLANK
+    for b in keep:
+        px[region(b)] = original[region(b)]
+    PILImage.fromarray(px).save(path, quality=92)
+    return len(doubtful)
 
 
 def zip_dir(src: Path, dest: Path) -> Path:
@@ -404,12 +486,14 @@ def distillation_report(
     gold = list(db.scalars(select(Image).where(Image.project_id == project.id, Image.split == "gold")))
     sess = inference.get_session(model_key, onnx_path)
     onnx_mb = onnx_path.stat().st_size / 1e6
+    # the cut-off training found best for this model; the app and the API start from it
+    conf = (train_info.get("val_vs_teacher_labels") or {}).get("best_conf") or DEFAULT_CONF
 
     report: dict = {
         "generated_at": datetime.now(UTC).isoformat(),
         "gold_images": len(gold),
         "train": train_info,
-        "student": {"onnx_mb": round(onnx_mb, 2)},
+        "student": {"onnx_mb": round(onnx_mb, 2), "conf": conf},
     }
 
     gts, p_student, p_consensus, p_single = [], [], [], []
@@ -450,7 +534,7 @@ def distillation_report(
     if gold:
         n = len(classes)
         report["gold"] = {
-            "student": _slim(evaluate(p_student, gts, n)),
+            "student": _slim(evaluate(p_student, gts, n, conf_threshold=conf)),
             "teacher_consensus": _slim(evaluate(p_consensus, gts, n)),
             "teacher_single_pass": _slim(evaluate(p_single, gts, n)),
         }

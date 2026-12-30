@@ -1,17 +1,15 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MoreHorizontal, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useSlow, Waking } from "../components/bits";
+import { Menu, MenuItem } from "../components/ui";
+import { WordSlot } from "../components/WordSlot";
 import { api, fileUrl } from "../lib/api";
+import { deleteDetector, useHidden } from "../lib/undo";
 
-const EXAMPLES: string[][] = [
-  ["hard hat", "safety vest"],
-  ["pothole"],
-  ["ripe tomato", "unripe tomato"],
-  ["motorcycle rider without helmet"],
-  ["solar panel"],
-];
+const EXAMPLES: string[][] = [["hard hat", "safety vest"], ["pothole"], ["ripe tomato", "unripe tomato"], ["solar panel"]];
 
 function titleFrom(classes: string[]) {
   if (classes.length === 0) return "Untitled detector";
@@ -21,114 +19,88 @@ function titleFrom(classes: string[]) {
 }
 
 export default function Home() {
+  const qc = useQueryClient();
+  const hidden = useHidden();
   const [classes, setClasses] = useState<string[]>([]);
-  const [draft, setDraft] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string[]>([]);
   const navigate = useNavigate();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const shown = projects.data?.filter((p) => !hidden.has(p.id));
 
   const create = useMutation({
     mutationFn: (names: string[]) => api.createProject({ name: titleFrom(names), classes: names.map((n) => ({ name: n, prompts: [] })) }),
     onSuccess: (p) => navigate(`/p/${p.id}`),
   });
   const slowCreate = useSlow(create.isPending);
-
-  const commit = (raw: string) => {
-    const parts = raw
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (!parts.length) return;
-    setClasses((c) => [...c, ...parts.filter((x) => !c.includes(x))].slice(0, 12));
-    setDraft("");
-  };
-
-  const all = draft.trim() ? [...classes, ...draft.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)] : classes;
+  const all = [...classes, ...draft.filter((d) => !classes.includes(d))];
 
   return (
     <main className="page">
       <section className="hero">
         <h1 className="sentence">
           Find{" "}
-          <span className="slot">
-            {classes.map((c) => (
-              <span className="chip" key={c}>
-                {c}
-                <button aria-label={`Remove ${c}`} onClick={() => setClasses((x) => x.filter((y) => y !== c))}>
-                  ✕
-                </button>
-              </span>
-            ))}
-            <input
-              ref={inputRef}
-              className="slot-input"
-              aria-label="What should the detector find? Separate several things with commas."
-              placeholder={classes.length ? "and…" : "anything"}
-              value={draft}
-              size={Math.max(draft.length + 1, classes.length ? 5 : 8)}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v.endsWith(",")) commit(v);
-                else setDraft(v);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  if (draft.trim()) commit(draft);
-                  else if (classes.length) create.mutate(classes);
-                }
-                if (e.key === "Backspace" && !draft && classes.length) setClasses((c) => c.slice(0, -1));
-              }}
-              autoFocus
-            />
-          </span>{" "}
-          in my images.
+          <WordSlot
+            words={classes.map((c) => ({ key: c, text: c }))}
+            onAdd={(names) => setClasses((c) => [...c, ...names].slice(0, 12))}
+            onRemove={(k) => setClasses((c) => c.filter((x) => x !== k))}
+            onDraft={setDraft}
+            onEnterEmpty={() => classes.length && create.mutate(classes)}
+            label="What should the detector find? Separate several things with commas."
+            empty="anything"
+            autoFocus
+          />{" "}
+          in my photos.
         </h1>
-        <p className="hint">
-          Name what you want to detect in plain words. Open-vocabulary vision models label your photos, you only check the ones they
-          disagree on, and VisionCraft distills the result into a small model that runs in a browser, on a phone or behind an API.
+        <p className="lede">
+          Say what to look for. VisionCraft labels your photos, asks you about the ones it isn’t sure of, and trains a small model that
+          runs on your phone.
         </p>
         <div className="row actions">
           <button className="btn big" disabled={all.length === 0 || create.isPending} onClick={() => create.mutate(all)}>
             {create.isPending ? (slowCreate ? "Waking up the server…" : "Creating…") : "Start a detector"}
           </button>
-          <span className="small muted">Try:</span>
-          {EXAMPLES.map((ex) => (
-            <button
-              key={ex.join()}
-              className="example"
-              onClick={() => {
-                setClasses(ex);
-                setDraft("");
-                inputRef.current?.focus();
-              }}
-            >
-              {ex.join(", ")}
-            </button>
-          ))}
+          <span className="examples">
+            or try{" "}
+            {EXAMPLES.map((ex) => (
+              <button key={ex.join()} className="link" onClick={() => setClasses(ex)}>
+                {ex.join(" + ")}
+              </button>
+            ))}
+          </span>
         </div>
-        {create.isError && <p className="error" style={{ marginTop: "1rem" }}>{(create.error as Error).message}</p>}
+        {create.isError && <p className="error">{(create.error as Error).message}</p>}
       </section>
 
-      <section className="stack" aria-labelledby="your-detectors">
-        <h2 id="your-detectors">Your detectors</h2>
+      <section className="detectors" aria-label="Your detectors">
         <Waking loading={projects.isLoading} />
-        {projects.isError && <p className="error">Can’t reach the API: {(projects.error as Error).message}</p>}
-        {projects.data?.length === 0 && <p className="muted">Nothing here yet. Describe your first detector above.</p>}
+        {projects.isError && <p className="error">Can’t reach the server: {(projects.error as Error).message}</p>}
+        {!!shown?.length && <h2>Your detectors</h2>}
         <div className="sheet">
-          {projects.data?.map((p) => (
-            <Link to={`/p/${p.id}`} key={p.id} className="project-card">
-              <div className="frame">
-                {p.cover_image ? <img src={fileUrl(`/api/files/images/${p.cover_image}?thumb=1`)} alt="" loading="lazy" /> : <div className="empty" />}
-                <span className="count num">
-                  {p.image_count} images{p.model_count ? `, ${p.model_count} model${p.model_count > 1 ? "s" : ""}` : ""}
+          {shown?.map((p) => (
+            <div key={p.id} className="project-card">
+              <Link to={`/p/${p.id}`}>
+                {p.cover_image ? <img src={fileUrl(`/api/files/images/${p.cover_image}?thumb=1`)} alt="" loading="lazy" /> : <span className="blank" />}
+                <strong>{p.name}</strong>
+                <span className="muted num">
+                  {p.image_count ? `${p.image_count} photo${p.image_count === 1 ? "" : "s"}` : "No photos yet"}
+                  {p.model_count ? `, ${p.model_count} model${p.model_count > 1 ? "s" : ""}` : ""}
                 </span>
-              </div>
-              <div>
-                <h3>{p.name}</h3>
-                <div className="classes">{p.classes.map((c) => c.name).join(", ")}</div>
-              </div>
-            </Link>
+              </Link>
+              <Menu label={`Options for ${p.name}`} className="btn ghost icon" trigger={<MoreHorizontal size={18} />}>
+                {(close) => (
+                  <MenuItem
+                    icon={<Trash2 size={16} />}
+                    danger
+                    onClick={() => {
+                      close();
+                      deleteDetector(qc, p);
+                    }}
+                  >
+                    Delete
+                  </MenuItem>
+                )}
+              </Menu>
+            </div>
           ))}
         </div>
       </section>

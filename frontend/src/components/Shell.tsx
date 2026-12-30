@@ -7,11 +7,30 @@ import { Toaster } from "../lib/toast";
 import { Logo } from "./bits";
 import { PhoneLinkButton } from "./PhoneLink";
 
+/** Top bar: the logo and the phone link. A detector's pages put its name and steps in the middle. */
+export function TopBar({ children }: { children?: React.ReactNode }) {
+  return (
+    <header className="topbar">
+      <Link to="/" className="wordmark" aria-label="VisionCraft home">
+        <Logo />
+        <span className={children ? "hide-in-detector" : ""}>VisionCraft</span>
+      </Link>
+      {children ?? <span className="spacer" />}
+      {!children && (
+        <a className="btn ghost small" href="https://github.com/divensiyal/visioncraft" target="_blank" rel="noreferrer">
+          GitHub
+        </a>
+      )}
+      <span className="hide-on-phone">
+        <PhoneLinkButton />
+      </span>
+    </header>
+  );
+}
+
 export default function Shell() {
-  const m = useMatch("/p/:projectId/*");
-  const projectId = m?.params.projectId;
-  const project = useQuery({ queryKey: ["project", projectId], queryFn: () => api.project(projectId!), enabled: !!projectId });
-  const info = useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 });
+  const inDetector = useMatch("/p/:projectId/*");
+  useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 }); // also wakes the free server early
 
   // A file dropped outside the upload area must not make the browser leave the app to open it.
   useEffect(() => {
@@ -28,35 +47,7 @@ export default function Shell() {
 
   return (
     <>
-      <header className="topbar">
-        <Link to="/" className="wordmark" aria-label="VisionCraft home">
-          <Logo />
-          VisionCraft
-        </Link>
-        {projectId && project.data && (
-          <>
-            <span className="faint" aria-hidden>
-              /
-            </span>
-            <Link to={`/p/${projectId}`} className="crumb">
-              {project.data.name}
-            </Link>
-          </>
-        )}
-        <span className="spacer" />
-        {info.data && (
-          <span className="compute-chip small" title="Where auto-labeling and training run">
-            <span className="dot" aria-hidden />
-            {info.data.worker.name === "modal" ? info.data.worker.device : `Local ${info.data.worker.device ?? ""}`.trim()}
-          </span>
-        )}
-        <span className="hide-narrow">
-          <PhoneLinkButton />
-        </span>
-        <a className="btn ghost small" href="https://github.com/divensiyal/visioncraft" target="_blank" rel="noreferrer">
-          Source
-        </a>
-      </header>
+      {!inDetector && <TopBar />}
       <Outlet />
       <Toaster />
     </>

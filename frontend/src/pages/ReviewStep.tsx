@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, CornerDownLeft, EyeOff, Keyboard, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import BoxEditor, { type EditorBox } from "../components/BoxEditor";
 import { pct } from "../components/bits";
+import { Dialog } from "../components/ui";
 import { api, type Box, fileUrl, type ImageDetail, type ImageItem } from "../lib/api";
-import { deleteImagesWithUndo, useHiddenImages } from "../lib/deletes";
 import { toast } from "../lib/toast";
+import { deleteImages, UNDO_MS, useHidden } from "../lib/undo";
 import { useProject } from "./ProjectLayout";
 
 function initialBoxes(d: ImageDetail): EditorBox[] {
@@ -30,24 +31,22 @@ function initialBoxes(d: ImageDetail): EditorBox[] {
 }
 
 const STATUS_COPY: Record<string, string> = {
-  needs_review: "The models disagreed on this image.",
-  auto_accepted: "Random spot-check of an auto-accepted image. Fix anything that’s wrong.",
-  reviewed: "You already checked this image. Saving replaces your earlier labels.",
-  new: "Not auto-labelled yet. You can label it by hand.",
-  excluded: "Excluded from training.",
+  needs_review: "Delete boxes that are wrong and draw any that are missing. The red ones are guesses.",
+  auto_accepted: "A random spot-check. Delete boxes that are wrong and draw any that are missing.",
+  reviewed: "You checked this one already. Saving replaces your earlier boxes.",
+  new: "Not labelled yet. Drag on the photo to draw a box.",
+  excluded: "This photo is left out of training. Saving puts it back.",
 };
 
 const KEYS: [string, string][] = [
-  ["drag", "draw a box (also inside another box)"],
-  ["edge", "click a box’s edge to select it, then drag to move"],
-  ["1–9", "set class"],
-  ["Y", "keep selected suggestion"],
-  ["N / Del", "drop selected box"],
-  ["A", "keep all suggestions"],
+  ["Drag", "draw a box"],
+  ["Click an edge", "select a box, then drag to move it"],
+  ["1 to 9", "set what it is"],
+  ["N or Del", "delete the selected box"],
   ["Tab", "next box"],
-  ["Enter", "save and next image"],
-  ["← →", "move through the queue"],
-  ["?", "show or hide these shortcuts"],
+  ["Enter", "save and go to the next photo"],
+  ["← →", "previous or next photo"],
+  ["Ctrl+Z", "undo a delete"],
 ];
 
 const detailQuery = (id: string) => ({ queryKey: ["image", id], queryFn: () => api.image(id), staleTime: 30_000 });
@@ -57,7 +56,7 @@ export default function ReviewStep() {
   const { imageId } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const hidden = useHiddenImages();
+  const hidden = useHidden();
   const classes = project.classes;
 
   const queue = useQuery({ queryKey: ["queue", project.id], queryFn: () => api.reviewQueue(project.id) });
@@ -69,20 +68,7 @@ export default function ReviewStep() {
   const [boxes, setBoxes] = useState<EditorBox[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [drawClass, setDrawClass] = useState<number | null>(classes[0]?.id ?? null);
-  const [showKeys, setShowKeys] = useState(() => {
-    try {
-      return localStorage.getItem("vc.showKeys") === "1";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem("vc.showKeys", showKeys ? "1" : "0");
-    } catch {
-      /* private mode */
-    }
-  }, [showKeys]);
+  const [showKeys, setShowKeys] = useState(false);
 
   useEffect(() => {
     if (detail.data) {
@@ -141,10 +127,25 @@ export default function ReviewStep() {
     onMutate: (v) => advanceFrom(v.id, true),
     onSuccess: (_d, v) => {
       afterChange(v.id);
-      toast.show({ message: `${v.name} won’t be used for training` });
+      toast.show({
+        message: "Photo left out of training",
+        duration: UNDO_MS,
+        action: {
+          label: "Undo",
+          run: () => {
+            void api.setImageStatus(v.id, "restore").then(
+              () => {
+                afterChange(v.id);
+                goto(v.id);
+              },
+              (e: Error) => toast.error(`Couldn’t undo: ${e.message}`),
+            );
+          },
+        },
+      });
     },
     onError: (e, v) => {
-      toast.error(`Couldn’t exclude ${v.name}: ${(e as Error).message}`);
+      toast.error(`Couldn’t leave out ${v.name}: ${(e as Error).message}`);
       afterChange(v.id);
     },
   });
@@ -155,16 +156,43 @@ export default function ReviewStep() {
     save.mutate({
       id: d.id,
       name: d.filename,
-      boxes: boxes.filter((b) => b.kind === "kept").map(({ class_id, x1, y1, x2, y2 }) => ({ class_id, x1, y1, x2, y2 })),
+      // What you see is what gets saved, guesses too. Dropping them silently would teach the
+      // model that a real object is background.
+      boxes: boxes.map(({ class_id, x1, y1, x2, y2 }) => ({ class_id, x1, y1, x2, y2 })),
     });
   }, [d, boxes, save]);
   const doDelete = () => {
     if (!d) return;
     advanceFrom(d.id, false); // the hidden-images store keeps it out of the queue until it's gone (or undone)
-    deleteImagesWithUndo(qc, project.id, [d.id]);
+    deleteImages(qc, project.id, [d.id]);
   };
 
-  const undecided = boxes.filter((b) => b.kind === "suggested").length;
+  /** Delete a box, with the same undo popup as everything else. */
+  const removeBox = useCallback(
+    (key: string) => {
+      const box = boxes.find((b) => b.key === key);
+      if (!box) return;
+      const photo = d?.id;
+      setBoxes((bs) => bs.filter((b) => b.key !== key));
+      setSelected((s) => (s === key ? null : s));
+      toast.show({
+        message: "Box deleted",
+        slot: "box", // clearing several boxes in a row shows one popup, not a pile
+        duration: UNDO_MS,
+        action: {
+          label: "Undo",
+          run: () => {
+            if (photoRef.current === photo) setBoxes((bs) => [...bs, box]);
+            else toast.show({ message: "That photo is already saved. Open it again to change its boxes." });
+          },
+        },
+      });
+    },
+    [boxes, d?.id],
+  );
+  const photoRef = useRef(d?.id);
+  photoRef.current = d?.id;
+
   const sel = boxes.find((b) => b.key === selected);
 
   // ---- keyboard
@@ -179,12 +207,7 @@ export default function ReviewStep() {
         else setDrawClass(cid);
       } else if ((e.key === "Delete" || e.key === "Backspace" || e.key === "n") && selected) {
         e.preventDefault();
-        setBoxes((bs) => bs.filter((b) => b.key !== selected));
-        setSelected(null);
-      } else if (e.key === "y" && selected) {
-        setBoxes((bs) => bs.map((b) => (b.key === selected ? { ...b, kind: "kept" } : b)));
-      } else if (e.key === "a" && !e.metaKey && !e.ctrlKey) {
-        setBoxes((bs) => bs.map((b) => ({ ...b, kind: "kept" })));
+        removeBox(selected);
       } else if (e.key === "Tab" && boxes.length) {
         e.preventDefault();
         const i = boxes.findIndex((b) => b.key === selected);
@@ -204,218 +227,147 @@ export default function ReviewStep() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [boxes, classes, selected, d, doSave, idx, queueIds, goto]);
+  }, [boxes, classes, selected, d, doSave, idx, queueIds, goto, removeBox]);
 
   const sortedBoxes = useMemo(() => [...boxes].sort((a, b) => (a.kind === b.kind ? (b.conf ?? 1) - (a.conf ?? 1) : a.kind === "suggested" ? -1 : 1)), [boxes]);
 
+  // The queue holds the doubtful photos first, then a few random spot-checks.
+  const doubtful = queueItems.filter((q) => q.status === "needs_review").length;
+  const place = idx < doubtful ? `${idx + 1} of ${Math.max(project.stats!.by_status.needs_review, doubtful)}` : `Spot-check ${idx - doubtful + 1} of ${queueItems.length - doubtful}`;
+
   if (queue.isLoading) return <p className="muted">Loading…</p>;
-  if (!currentId)
+  if (!currentId) {
+    const st = project.stats!;
     return (
-      <div className="empty-state">
-        <h2>Nothing to check right now</h2>
-        <p>
-          {project.stats!.by_status.new > 0
-            ? "Some images aren’t labelled yet."
-            : "Every image is either confidently labelled or already checked by you."}
+      <section className="intro">
+        <h1>{st.total === 0 ? "No photos yet." : st.by_status.new === st.total ? "Nothing is labelled yet." : "All checked."}</h1>
+        <p className="lede">
+          {st.total === 0
+            ? "Add photos first. The ones VisionCraft isn’t sure about will show up here."
+            : st.by_status.new === st.total
+              ? "Label your photos first. The ones VisionCraft isn’t sure about will show up here."
+              : "There’s nothing left that needs your eyes."}
         </p>
-        <div className="row">
-          {project.stats!.by_status.new > 0 && (
-            <Link className="btn" to="../label">
-              Auto-label images
-            </Link>
-          )}
-          {project.stats!.trainable_images > 0 && (
-            <Link className="btn" to="../train">
-              Train a model
-            </Link>
-          )}
+        <div className="row actions">
+          <Link className="btn big" to={st.total === 0 ? ".." : st.by_status.new === st.total ? "../label" : "../train"}>
+            {st.total === 0 ? "Add photos" : st.by_status.new === st.total ? "Label photos" : "Train a model"}
+          </Link>
         </div>
-      </div>
+      </section>
     );
+  }
 
   return (
-    <div className="stack">
-      <div className="review">
-        <div className="stage">
-          {d ? (
-            <BoxEditor
-              src={fileUrl(d.url)}
-              width={d.width}
-              height={d.height}
-              boxes={boxes}
-              classes={classes}
-              selected={selected}
-              drawClassId={drawClass}
-              onChange={setBoxes}
-              onSelect={setSelected}
-            />
-          ) : detail.isError ? (
-            <span className="muted">This image is gone. It may have been deleted.</span>
-          ) : (
-            <span className="muted">Loading image…</span>
-          )}
-        </div>
-
-        <aside className="side">
-          <div className="panel stack" style={{ gap: "0.85rem" }}>
-            <div className="row between" style={{ flexWrap: "nowrap" }}>
-              <h3 className="ellipsis" title={d?.filename}>
-                {d?.filename ?? "…"}
-              </h3>
-              {idx >= 0 && (
-                <span className="row" style={{ gap: 0, flexWrap: "nowrap" }}>
-                  <button className="btn ghost small icon" aria-label="Previous image" title="Previous (←)" disabled={idx <= 0} onClick={() => goto(queueIds[idx - 1])}>
-                    <ChevronLeft size={17} />
-                  </button>
-                  <span className="small muted num" style={{ minWidth: "4.5em", textAlign: "center" }}>
-                    {idx + 1} of {queueIds.length}
-                  </span>
-                  <button className="btn ghost small icon" aria-label="Next image" title="Next (→)" disabled={!queueIds[idx + 1]} onClick={() => goto(queueIds[idx + 1])}>
-                    <ChevronRight size={17} />
-                  </button>
-                </span>
-              )}
-            </div>
-            {d && <p className="small muted">{STATUS_COPY[d.status]}</p>}
-            {d?.stale && <p className="small error">Labelled before your last class change. Re-label to refresh suggestions.</p>}
-
-            <div className="row" style={{ gap: "0.35rem" }} role="radiogroup" aria-label="Class for new boxes">
-              {classes.map((c, i) => (
-                <button
-                  key={c.id}
-                  className={`btn small ${drawClass === c.id ? "" : "secondary"}`}
-                  style={drawClass === c.id ? { background: c.color, borderColor: c.color, color: "#10161a" } : undefined}
-                  onClick={() => {
-                    setDrawClass(c.id);
-                    if (sel) setBoxes((bs) => bs.map((b) => (b.key === sel.key ? { ...b, class_id: c.id, kind: "kept" } : b)));
-                  }}
-                  aria-pressed={drawClass === c.id}
-                >
-                  <kbd>{i + 1}</kbd> {c.name}
-                </button>
-              ))}
-            </div>
-
-            <div className="box-list" aria-label="Boxes">
-              {sortedBoxes.length === 0 && <p className="small muted">No boxes. Drag on the image to draw one for each object, or save if there’s truly nothing to find.</p>}
-              {sortedBoxes.map((b) => {
-                const c = classes.find((x) => x.id === b.class_id);
-                return (
-                  <div
-                    key={b.key}
-                    className={`box-item ${b.key === selected ? "selected" : ""} ${b.kind === "suggested" ? "uncertain" : ""}`}
-                    onClick={() => setSelected(b.key)}
-                  >
-                    <span className="swatch" style={{ background: c?.color, width: 10, height: 10 }} />
-                    <span>
-                      <span style={{ fontWeight: 600 }}>{c?.name}</span>{" "}
-                      {b.conf !== undefined ? (
-                        <span className="muted num">
-                          {pct(b.conf)}
-                          {b.votes !== undefined && b.support !== undefined && b.support > 0 ? `, ${b.votes} of ${Math.round(b.votes / b.support)} voters` : ""}
-                        </span>
-                      ) : (
-                        <span className="muted">yours</span>
-                      )}
-                      {b.conf !== undefined && (
-                        <div className="bar" style={{ color: b.kind === "suggested" ? "var(--grease)" : "var(--ok)" }}>
-                          <div style={{ width: `${b.conf * 100}%` }} />
-                        </div>
-                      )}
-                    </span>
-                    {b.kind === "suggested" ? (
-                      <span className="row" style={{ gap: 2 }}>
-                        <button
-                          className="btn ghost small"
-                          title="Keep (Y)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBoxes((bs) => bs.map((x) => (x.key === b.key ? { ...x, kind: "kept" } : x)));
-                          }}
-                        >
-                          Keep
-                        </button>
-                        <button
-                          className="btn ghost small"
-                          title="Drop (N)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBoxes((bs) => bs.filter((x) => x.key !== b.key));
-                          }}
-                        >
-                          Drop
-                        </button>
-                      </span>
-                    ) : (
-                      <button
-                        className="btn ghost small"
-                        aria-label="Delete box"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setBoxes((bs) => bs.filter((x) => x.key !== b.key));
-                        }}
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {undecided > 0 && (
-              <p className="small" style={{ color: "var(--grease)" }}>
-                {undecided} doubtful box{undecided > 1 ? "es" : ""} still undecided. Saving drops them.
-              </p>
-            )}
-            <div className="row between">
-              <span className="row" style={{ gap: "0.15rem" }}>
-                <button
-                  className="btn ghost small icon danger-hover"
-                  aria-label="Delete image"
-                  title={activeJob ? "Can’t delete while a job is running" : "Delete image (you can undo)"}
-                  onClick={doDelete}
-                  disabled={!d || !!activeJob}
-                >
-                  <Trash2 size={17} />
-                </button>
-                <button className="btn ghost small" title="Keep this image out of training" onClick={() => d && exclude.mutate({ id: d.id, name: d.filename })} disabled={!d}>
-                  <EyeOff size={16} /> Exclude
-                </button>
-              </span>
-              <button className="btn" onClick={doSave} disabled={!d}>
-                Save and next <CornerDownLeft size={15} style={{ opacity: 0.6 }} />
-              </button>
-            </div>
-          </div>
-
-          <div className="keys-panel">
-            <button className="btn ghost small" aria-expanded={showKeys} onClick={() => setShowKeys((x) => !x)}>
-              <Keyboard size={16} /> {showKeys ? "Hide shortcuts" : "Keyboard shortcuts"}
-            </button>
-            {showKeys && (
-              <div className="keys">
-                {KEYS.map(([k, v]) => (
-                  <span key={k} style={{ display: "contents" }}>
-                    <kbd>{k}</kbd>
-                    <span>{v}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
+    <div className="review">
+      <div className="stage">
+        {d ? (
+          <BoxEditor src={fileUrl(d.url)} width={d.width} height={d.height} boxes={boxes} classes={classes} selected={selected} drawClassId={drawClass} onChange={setBoxes} onSelect={setSelected} />
+        ) : detail.isError ? (
+          <span className="muted">This photo is gone. It may have been deleted.</span>
+        ) : (
+          <span className="muted">Loading…</span>
+        )}
       </div>
 
-      {queueItems.length > 0 && (
-        <div className="filmstrip" aria-label="Review queue">
-          {queueItems.map((q) => (
-            <button key={q.id} className={q.id === currentId ? "current" : ""} onClick={() => goto(q.id)} title={q.status === "needs_review" ? `Uncertainty ${pct(q.uncertainty)}` : "Spot-check"}>
-              <img src={fileUrl(q.thumb_url)} alt={q.filename} loading="lazy" decoding="async" />
-            </button>
-          ))}
+      <aside className="side">
+        <div className="row between">
+          {idx >= 0 ? (
+            <h1 className="num">{place}</h1>
+          ) : (
+            <Link to=".." className="link">
+              Back to photos
+            </Link>
+          )}
+          {idx >= 0 && (
+            <span className="row tight">
+              <button className="btn ghost icon" aria-label="Previous photo" title="Previous (←)" disabled={idx <= 0} onClick={() => goto(queueIds[idx - 1])}>
+                <ChevronLeft size={19} />
+              </button>
+              <button className="btn ghost icon" aria-label="Next photo" title="Next (→)" disabled={!queueIds[idx + 1]} onClick={() => goto(queueIds[idx + 1])}>
+                <ChevronRight size={19} />
+              </button>
+            </span>
+          )}
         </div>
-      )}
+        {d && <p className="muted">{d.stale ? "You changed what to look for after this was labelled. Label again for fresh boxes." : STATUS_COPY[d.status]}</p>}
+
+        {classes.length > 1 && (
+          <div className="class-picker" role="radiogroup" aria-label="What new boxes are">
+            {classes.map((c) => (
+              <button
+                key={c.id}
+                role="radio"
+                aria-checked={drawClass === c.id}
+                className={drawClass === c.id ? "on" : ""}
+                onClick={() => {
+                  setDrawClass(c.id);
+                  if (sel) setBoxes((bs) => bs.map((b) => (b.key === sel.key ? { ...b, class_id: c.id, kind: "kept" } : b)));
+                }}
+              >
+                <i style={{ background: c.color }} aria-hidden />
+                {c.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <ul className="box-list" aria-label="Boxes">
+          {sortedBoxes.map((b) => {
+            const c = classes.find((x) => x.id === b.class_id);
+            const unsure = b.kind === "suggested";
+            return (
+              <li key={b.key} className={`${b.key === selected ? "selected" : ""} ${unsure ? "unsure" : ""}`} onClick={() => setSelected(b.key)}>
+                <i style={{ background: unsure ? undefined : c?.color }} aria-hidden />
+                <span className="ellipsis">{c?.name}</span>
+                {unsure && <span className="small num">{pct(b.conf)} sure</span>}
+                <button
+                  className="btn ghost icon"
+                  aria-label="Delete box"
+                  title="Delete (N)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeBox(b.key);
+                  }}
+                >
+                  <X size={17} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {d && sortedBoxes.length === 0 && <p className="muted small">No boxes. Drag on the photo to draw one, or save if there’s nothing to find.</p>}
+
+        <button className="btn big wide" onClick={doSave} disabled={!d}>
+          {idx >= 0 ? "Save and next" : "Save"}
+        </button>
+        <div className="side-links">
+          <button className="link" onClick={() => d && exclude.mutate({ id: d.id, name: d.filename })} disabled={!d || d.status === "excluded"}>
+            Leave out
+          </button>
+          <button className="link" onClick={doDelete} disabled={!d || !!activeJob} title={activeJob ? "Can’t delete while a job is running" : undefined}>
+            Delete photo
+          </button>
+          <button className="link" onClick={() => setShowKeys(true)}>
+            Shortcuts
+          </button>
+        </div>
+      </aside>
+
+      <Dialog open={showKeys} title="Keyboard shortcuts" onClose={() => setShowKeys(false)}>
+        <dl className="keys">
+          {KEYS.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="row end">
+          <button className="btn" onClick={() => setShowKeys(false)}>
+            Close
+          </button>
+        </div>
+      </Dialog>
     </div>
   );
 }

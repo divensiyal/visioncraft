@@ -1,234 +1,238 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { MoreHorizontal, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { LastRunFailed, pct } from "../components/bits";
+import { Menu, MenuItem, Segmented } from "../components/ui";
 import { api, type EvalMetrics, type TrainedModel } from "../lib/api";
 import { toast } from "../lib/toast";
+import { deleteModel, finishDeletes, useHidden } from "../lib/undo";
 import { useProject } from "./ProjectLayout";
 
 const BUDGETS = [
-  { key: "quick", label: "Quick", note: "25 epochs" },
-  { key: "standard", label: "Standard", note: "60 epochs" },
-  { key: "max", label: "Thorough", note: "120 epochs" },
+  { value: "quick", label: "Short", epochs: 25 },
+  { value: "standard", label: "Normal", epochs: 60 },
+  { value: "max", label: "Long", epochs: 120 },
 ];
 const SIZES = [
-  { key: "yolo26n.pt", label: "Nano", note: "fastest, runs on phones" },
-  { key: "yolo26s.pt", label: "Small", note: "more accurate, ~3x slower" },
+  { value: "yolo26n.pt", label: "Small", about: "Fast enough for live video on a phone.", cost: 1 },
+  { value: "yolo26s.pt", label: "Bigger", about: "Finds more, but runs about three times slower.", cost: 2.6 },
 ];
+const DETAIL = [
+  { value: 0, label: "Automatic" },
+  { value: 640, label: "640 px" },
+  { value: 960, label: "960 px" },
+];
+const ENOUGH_PHOTOS = 100;
+const ENOUGH_CHECKED = 10;
 
 export default function TrainStep() {
   const { project, activeJob, lastJobs, refresh } = useProject();
+  const qc = useQueryClient();
+  const hidden = useHidden();
   const s = project.stats!;
   const [budget, setBudget] = useState("standard");
-  const [base, setBase] = useState("yolo26n.pt");
-  const [imgsz, setImgsz] = useState(640);
+  const [base, setBase] = useState(SIZES[0].value);
+  const [imgsz, setImgsz] = useState(0);
+  const info = useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 });
   const models = useQuery({ queryKey: ["models", project.id], queryFn: () => api.models(project.id) });
-  const train = useMutation({ mutationFn: () => api.startTrain(project.id, { budget, imgsz, base }), onSuccess: refresh });
+  const shown = models.data?.filter((m) => !hidden.has(m.id)) ?? [];
+  const train = useMutation({
+    mutationFn: async () => {
+      await finishDeletes();
+      return api.startTrain(project.id, { budget, imgsz, base });
+    },
+    onSuccess: refresh,
+  });
   const [exporting, setExporting] = useState(false);
-  const qc = useQueryClient();
-  const del = useMutation({ mutationFn: (id: string) => api.deleteModel(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["models", project.id] }) });
+  const exportDataset = async () => {
+    setExporting(true);
+    try {
+      await api.downloadExport(project.id, `${project.name.replace(/[^\w-]+/g, "-")}-yolo.zip`);
+    } catch (e) {
+      toast.error(`Couldn’t download: ${(e as Error).message}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const size = SIZES.find((x) => x.value === base)!;
+  const epochs = BUDGETS.find((b) => b.value === budget)!.epochs;
+  const minutes = (() => {
+    const perImage = info.data?.worker.gpu ? 0.012 : 0.11; // seconds, small model at 640 px
+    return 2 + (s.trainable_images * epochs * perImage * size.cost * ((imgsz || 640) / 640) ** 2) / 60;
+  })();
+  const toCheck = s.by_status.needs_review + s.audit_pending;
+  const ready = s.trainable_images > 0;
+
+  // One piece of advice at a time: whichever would help the model most.
+  const advice = !ready ? null : s.trainable_images < ENOUGH_PHOTOS ? (
+    <>
+      More photos would help the most. <Link to="..">Add some</Link> to get to {ENOUGH_PHOTOS} or more.
+    </>
+  ) : s.by_status.reviewed < ENOUGH_CHECKED && toCheck > 0 ? (
+    <>
+      <Link to="../review">Check {ENOUGH_CHECKED} photos</Link> first to get a real score: some are set aside to test the model.
+    </>
+  ) : null;
 
   return (
-    <div className="stack" style={{ gap: "2rem" }}>
-      {!activeJob && <LastRunFailed jobs={lastJobs} kind="train" onRetry={() => train.mutate()} retrying={train.isPending} />}
-      <div className="two-col">
-        <section className="panel stack" style={{ gap: "1.1rem" }}>
-          <h3>Train a fast model from your labels</h3>
-          <div className="field">
-            <span className="small muted">Training time</span>
-            <div className="filters">
-              {BUDGETS.map((b) => (
-                <button key={b.key} className={budget === b.key ? "on" : ""} onClick={() => setBudget(b.key)} title={b.note}>
-                  {b.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="field">
-            <span className="small muted">Model size</span>
-            <div className="filters">
-              {SIZES.map((b) => (
-                <button key={b.key} className={base === b.key ? "on" : ""} onClick={() => setBase(b.key)} title={b.note}>
-                  {b.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="field">
-            <span className="small muted">Input resolution: bigger finds smaller objects but runs slower</span>
-            <div className="filters">
-              {[416, 640, 960].map((v) => (
-                <button key={v} className={imgsz === v ? "on" : ""} onClick={() => setImgsz(v)}>
-                  {v} px
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="row">
-            <button className="btn" disabled={!!activeJob || s.trainable_images === 0 || train.isPending} onClick={() => train.mutate()}>
-              Start training
+    <>
+      <section className="intro">
+        <h1>{ready ? `Train on ${s.trainable_images} photo${s.trainable_images === 1 ? "" : "s"}.` : "Nothing to train on yet."}</h1>
+        <p className="lede num">
+          {ready
+            ? `${s.trainable_boxes} ${project.classes.length === 1 ? `${project.classes[0].name} ` : ""}box${s.trainable_boxes === 1 ? "" : "es"} to learn from. You get a small model that runs in the browser and on a phone.`
+            : "Label your photos first."}
+        </p>
+        {!activeJob && <LastRunFailed jobs={lastJobs} kind="train" onRetry={() => train.mutate()} retrying={train.isPending} />}
+        <div className="row actions">
+          {ready ? (
+            <button className="btn big" disabled={!!activeJob || train.isPending} onClick={() => train.mutate()}>
+              {activeJob?.kind === "train" ? "Training…" : shown.length ? "Train again" : "Start training"}
             </button>
-            <button
-              className="btn secondary"
-              disabled={s.trainable_images === 0 || exporting}
-              onClick={async () => {
-                setExporting(true);
-                try {
-                  await api.downloadExport(project.id, `${project.name.replace(/[^\w-]+/g, "-")}-yolo.zip`);
-                } catch (e) {
-                  toast.error(`Couldn’t export: ${(e as Error).message}`);
-                } finally {
-                  setExporting(false);
-                }
-              }}
-            >
-              {exporting ? "Preparing…" : "Download dataset"}
-            </button>
-          </div>
-          {train.isError && <p className="error">{(train.error as Error).message}</p>}
-        </section>
-
-        <section className="panel stack" style={{ gap: "0.9rem" }}>
-          <h3>Your dataset</h3>
-          <dl className="kv">
-            <dt>Images ready</dt>
-            <dd>
-              {s.trainable_images} ({s.by_status.auto_accepted} auto-accepted, {s.by_status.reviewed} checked by you)
-            </dd>
-            <dt>Boxes</dt>
-            <dd>{s.trainable_boxes}</dd>
-            <dt>Held out for testing</dt>
-            <dd>{s.gold ? `${s.gold} of your checked images` : "chosen when training starts"}</dd>
-          </dl>
-          {s.trainable_images > 0 && s.trainable_images < 100 && (
-            <p className="small notice">
-              {s.trainable_images} images is a small dataset, so expect a rough model. 150 to 500 photos of the scenes you care about, with
-              the objects at the sizes you will see them, make a big difference.
-            </p>
-          )}
-          {s.by_status.reviewed < 10 && (
-            <p className="small notice">
-              Check at least 10 images in <Link to="../review">Review</Link> first. Some are held out as a test set, which is what makes the
-              accuracy report trustworthy.
-            </p>
-          )}
-          <details className="small muted">
-            <summary>How the accuracy report works</summary>
-            <p style={{ marginTop: "0.5rem" }}>
-              A small YOLO26 model learns only your classes from the labels you approved. The checked images that were held out then grade
-              three contenders with the same scoring code: the teacher on a single pass, the teacher’s cross-checked consensus, and your
-              new model. Random spot-checks are preferred for the test set, because review-queue images are the ones the teacher found
-              hard.
-            </p>
-          </details>
-        </section>
-      </div>
-
-      <section className="stack">
-        <h2>Models</h2>
-        {models.data?.length === 0 && <p className="muted">No models yet.</p>}
-        {models.data?.map((m) => <ModelReport key={m.id} m={m} onDelete={() => del.mutate(m.id)} />)}
-      </section>
-    </div>
-  );
-}
-
-function Row({ name, m, latency, size, strong }: { name: string; m?: EvalMetrics; latency?: number; size?: string; strong?: boolean }) {
-  return (
-    <tr className={strong ? "student" : ""}>
-      <td>{name}</td>
-      <td>{m ? m.map50.toFixed(3) : "–"}</td>
-      <td>{m ? m.map50_95.toFixed(3) : "–"}</td>
-      <td>{m ? pct(m.precision) : "–"}</td>
-      <td>{m ? pct(m.recall) : "–"}</td>
-      <td>{latency !== undefined ? `${latency.toFixed(latency < 100 ? 1 : 0)} ms` : "–"}</td>
-      <td>{size ?? "–"}</td>
-    </tr>
-  );
-}
-
-function ModelReport({ m, onDelete }: { m: TrainedModel; onDelete: () => void }) {
-  const [confirming, setConfirming] = useState(false);
-  const r = m.report;
-  const t = r.teacher;
-  const speedup = t && r.student.latency_ms_cpu ? t.latency_ms_total / r.student.latency_ms_cpu : undefined;
-  return (
-    <article className="panel stack">
-      <div className="row between">
-        <div>
-          <h3>{m.name}</h3>
-          <p className="small muted num">
-            {m.base.replace(".pt", "")} at {m.imgsz} px, {r.train.epochs} epochs on {r.train.device === "cpu" ? "CPU" : "GPU"} in{" "}
-            {Math.round(r.train.seconds / 60) || "<1"} min, trained on {r.train.dataset.train_images} images ({r.train.dataset.human_images} checked
-            by you)
-            {r.train.dataset.empty_left_out
-              ? `. ${r.train.dataset.empty_left_out} unchecked photos where the teacher found nothing were left out, since they often hide missed objects.`
-              : ""}
-          </p>
-        </div>
-        <div className="row">
-          <Link className="btn small" to={`../deploy?model=${m.id}`}>
-            Try it
-          </Link>
-          {confirming ? (
-            <>
-              <button className="btn danger-solid small" onClick={onDelete}>
-                Yes, delete
-              </button>
-              <button className="btn ghost small" onClick={() => setConfirming(false)}>
-                Cancel
-              </button>
-            </>
           ) : (
-            <button className="btn ghost small icon danger-hover" aria-label={`Delete ${m.name}`} title="Delete model" onClick={() => setConfirming(true)}>
-              <Trash2 size={16} />
-            </button>
+            <Link className="btn big" to={s.total ? "../label" : ".."}>
+              {s.total ? "Label photos" : "Add photos"}
+            </Link>
           )}
+          {ready && !activeJob && <span className="muted">Takes about {Math.max(3, Math.round(minutes / 5) * 5 || 3)} minutes. You can close this page.</span>}
         </div>
-      </div>
+        {advice && <p className="muted">{advice}</p>}
+        {train.isError && <p className="error">{(train.error as Error).message}</p>}
+      </section>
 
-      {speedup && (
-        <div className="row" style={{ alignItems: "baseline", gap: "1rem" }}>
-          <span className="speedup num">{speedup >= 10 ? Math.round(speedup) : speedup.toFixed(1)}× faster</span>
-          <span className="muted">
-            than the teacher ensemble it learned from ({r.student.latency_ms_cpu} ms vs {Math.round(t!.latency_ms_total)} ms per image on CPU),
-            in a {r.student.onnx_mb} MB file.
-          </span>
-        </div>
+      {shown.length > 0 && (
+        <section className="models">
+          <h2>Your models</h2>
+          {shown.map((m) => (
+            <ModelRow key={m.id} m={m} onDelete={() => deleteModel(qc, project.id, m)} />
+          ))}
+        </section>
       )}
 
-      {r.gold ? (
-        <>
-          <div style={{ overflowX: "auto" }}>
+      <details className="options">
+        <summary>Options</summary>
+        <div className="option">
+          <div>
+            <h3>Training time</h3>
+            <p className="muted small">{epochs} rounds over your photos.</p>
+          </div>
+          <Segmented label="Training time" value={budget} onChange={setBudget} options={BUDGETS} />
+        </div>
+        <div className="option">
+          <div>
+            <h3>Model size</h3>
+            <p className="muted small">{size.about}</p>
+          </div>
+          <Segmented label="Model size" value={base} onChange={setBase} options={SIZES} />
+        </div>
+        <div className="option">
+          <div>
+            <h3>Photo detail</h3>
+            <p className="muted small">More detail finds smaller things but runs slower. Automatic looks at the size of your boxes.</p>
+          </div>
+          <Segmented label="Photo detail" value={imgsz} onChange={setImgsz} options={DETAIL} />
+        </div>
+        <div className="option">
+          <div>
+            <h3>Training data</h3>
+            <p className="muted small">Your photos and boxes as a YOLO dataset, to train somewhere else.</p>
+          </div>
+          <button className="btn secondary" disabled={!ready || exporting} onClick={() => void exportDataset()}>
+            {exporting ? "Preparing…" : "Download"}
+          </button>
+        </div>
+      </details>
+    </>
+  );
+}
+
+function ModelRow({ m, onDelete }: { m: TrainedModel; onDelete: () => void }) {
+  const r = m.report;
+  const val = r.train.val_vs_teacher_labels;
+  const g = r.gold?.student;
+  return (
+    <article className="model">
+      <div className="model-main">
+        <h3>{m.name}</h3>
+        {g ? (
+          <p>
+            Finds <strong>{pct(g.recall)}</strong> of objects, and <strong>{pct(g.precision)}</strong> of what it finds is right.
+            <span className="muted"> Tested on {r.gold_images} photos you checked.</span>
+          </p>
+        ) : val?.recall !== undefined ? (
+          <p>
+            Finds about <strong>{pct(val.recall)}</strong> of objects, and <strong>{pct(val.precision)}</strong> of what it finds is right.
+            <span className="muted"> An estimate from {r.train.dataset.val_images} photos labelled automatically.</span>
+          </p>
+        ) : (
+          <p className="muted">Check a few photos and train again to get a score.</p>
+        )}
+      </div>
+      <div className="row tight">
+        <Link className="btn secondary" to={`../deploy?model=${m.id}`}>
+          Try it
+        </Link>
+        <Menu label={`Options for ${m.name}`} className="btn ghost icon" trigger={<MoreHorizontal size={18} />}>
+          {(close) => (
+            <MenuItem
+              icon={<Trash2 size={16} />}
+              danger
+              onClick={() => {
+                close();
+                onDelete();
+              }}
+            >
+              Delete model
+            </MenuItem>
+          )}
+        </Menu>
+      </div>
+      <details className="model-details">
+        <summary>Details</summary>
+        <p className="muted small num">
+          {m.base.replace(".pt", "")} at {m.imgsz} px, {r.train.epochs} rounds in {Math.max(1, Math.round(r.train.seconds / 60))} min. Learned from{" "}
+          {r.train.dataset.train_images} photos with {r.train.dataset.boxes} boxes. {r.student.onnx_mb} MB
+          {r.student.latency_ms_cpu ? `, ${Math.round(r.student.latency_ms_cpu)} ms per photo on a server CPU` : ""}.
+        </p>
+        {r.gold && (
+          <div className="scroll-x">
             <table className="report">
               <thead>
                 <tr>
-                  <th>On {r.gold_images} held-out images you checked</th>
+                  <th>On your {r.gold_images} checked photos</th>
                   <th>mAP50</th>
                   <th>mAP50-95</th>
                   <th>Precision</th>
                   <th>Recall</th>
-                  <th>Latency</th>
-                  <th>Size</th>
+                  <th>Time</th>
                 </tr>
               </thead>
               <tbody>
-                <Row name="Teacher, single pass" m={r.gold.teacher_single_pass} latency={t?.latency_ms_per_pass} />
-                <Row name={`Teacher, ${t?.passes ?? ""}-pass consensus`} m={r.gold.teacher_consensus} latency={t?.latency_ms_total} />
-                <Row name="Your model" m={r.gold.student} latency={r.student.latency_ms_cpu} size={`${r.student.onnx_mb} MB`} strong />
+                <Row name="Big model, one look" m={r.gold.teacher_single_pass} ms={r.teacher?.latency_ms_per_pass} />
+                <Row name="Big model, compared looks" m={r.gold.teacher_consensus} ms={r.teacher?.latency_ms_total} />
+                <Row name="Your model" m={g} ms={r.student.latency_ms_cpu} strong />
               </tbody>
             </table>
           </div>
-          <p className="small faint">
-            Test set: {r.train.gold.gold_from_audit} random spot-checks and {r.train.gold.gold_from_queue} images from the review queue.
-            {r.gold_images < 20 && " With fewer than 20 test images, treat differences of a few points as noise."}
-          </p>
-        </>
-      ) : (
-        <p className="small muted">Check some images in Review and retrain to get an accuracy comparison on held-out images.</p>
-      )}
+        )}
+        {r.gold_images > 0 && r.gold_images < 20 && <p className="muted small">With fewer than 20 test photos, a few points of difference mean little.</p>}
+      </details>
     </article>
+  );
+}
+
+function Row({ name, m, ms, strong }: { name: string; m?: EvalMetrics; ms?: number; strong?: boolean }) {
+  return (
+    <tr className={strong ? "strong" : ""}>
+      <td>{name}</td>
+      <td>{m ? m.map50.toFixed(2) : "–"}</td>
+      <td>{m ? m.map50_95.toFixed(2) : "–"}</td>
+      <td>{m ? pct(m.precision) : "–"}</td>
+      <td>{m ? pct(m.recall) : "–"}</td>
+      <td>{ms !== undefined ? `${Math.round(ms)} ms` : "–"}</td>
+    </tr>
   );
 }

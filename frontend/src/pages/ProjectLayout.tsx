@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { ChevronDown, Pencil, Smartphone, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 
 import { JobProgress, Waking } from "../components/bits";
-import { ConfirmDialog, Menu, MenuItem } from "../components/ui";
+import { PhoneLinkDialog } from "../components/PhoneLink";
+import { TopBar } from "../components/Shell";
+import { Dialog, Menu, MenuItem } from "../components/ui";
 import { api, type Job, type Project } from "../lib/api";
+import { deleteDetector } from "../lib/undo";
 
 export interface ProjectCtx {
   project: Project;
@@ -39,31 +42,22 @@ export default function ProjectLayout() {
   const prevActive = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (prevActive.current && !activeJob) {
-      void qc.invalidateQueries({ queryKey: ["project", projectId] });
-      void qc.invalidateQueries({ queryKey: ["images", projectId] });
-      void qc.invalidateQueries({ queryKey: ["models", projectId] });
-      void qc.invalidateQueries({ queryKey: ["queue", projectId] });
-      void qc.invalidateQueries({ queryKey: ["quality", projectId] });
+      for (const k of ["project", "images", "models", "queue", "quality"]) void qc.invalidateQueries({ queryKey: [k, projectId] });
     }
     prevActive.current = activeJob?.id;
   }, [activeJob, projectId, qc]);
 
   const rename = useMutation({
     mutationFn: (name: string) => api.patchProject(projectId, { name }),
-    onSuccess: (p) => qc.setQueryData(["project", projectId], p),
-  });
-  const remove = useMutation({
-    mutationFn: () => api.deleteProject(projectId),
-    onSuccess: () => {
+    onSuccess: (p) => {
+      qc.setQueryData(["project", projectId], p);
       void qc.invalidateQueries({ queryKey: ["projects"] });
-      navigate("/");
     },
   });
   const cancel = useMutation({ mutationFn: (id: string) => api.cancelJob(id), onSuccess: () => jobs.refetch() });
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const title = useRef<HTMLHeadingElement>(null);
-  const stepsNav = useRef<HTMLElement>(null);
-  // Re-run the fade-in only when switching steps, not when moving between review images.
+  const [renaming, setRenaming] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+
   const stepKey = useLocation().pathname.split("/")[3] ?? "";
   const projectName = project.data?.name;
   useEffect(() => {
@@ -74,41 +68,31 @@ export default function ProjectLayout() {
     };
   }, [projectName]);
 
-  // On narrow screens the step bar scrolls sideways: keep the current step in view.
-  const ready = !!project.data;
-  useEffect(() => {
-    const nav = stepsNav.current;
-    const active = nav?.querySelector<HTMLElement>(".step.active");
-    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return;
-    const left = active.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
-    if (left < nav.scrollLeft || left + active.offsetWidth > nav.scrollLeft + nav.clientWidth)
-      nav.scrollTo({ left: left - 16, behavior: "smooth" });
-  }, [stepKey, ready]);
-
-  if (project.isLoading)
+  if (project.isLoading || !project.data)
     return (
-      <main className="page">
-        <Waking loading />
-      </main>
-    );
-  if (project.isError || !project.data)
-    return (
-      <main className="page">
-        <p className="error">This detector doesn’t exist in your workspace.</p>
-      </main>
+      <>
+        <TopBar />
+        <main className="page">
+          {project.isLoading ? (
+            <Waking loading />
+          ) : (
+            <p>
+              This detector doesn’t exist here. It may have been deleted, or it belongs to another browser. <Link to="/">Go to your detectors</Link>
+            </p>
+          )}
+        </main>
+      </>
     );
 
   const p = project.data;
   const s = p.stats!;
-  const toReview = s.by_status.needs_review + s.audit_pending;
-  const steps: { to: string; label: string; badge?: string; attention?: boolean; end?: boolean; title?: string }[] = [
-    { to: "", label: "Images", badge: s.total ? String(s.total) : undefined, end: true, title: `${s.total} uploaded` },
-    s.stale
-      ? { to: "label", label: "Auto-label", badge: `${s.stale} outdated`, attention: true, title: "Labelled before your last class change" }
-      : { to: "label", label: "Auto-label", badge: s.by_status.new ? `${s.by_status.new} new` : undefined, title: `${s.total - s.by_status.new} labelled` },
-    { to: "review", label: "Review", badge: toReview ? String(toReview) : undefined, attention: toReview > 0, title: toReview ? `${toReview} to check` : `${s.by_status.reviewed} checked` },
-    { to: "train", label: "Train", badge: s.trainable_images ? `${s.trainable_images} ready` : undefined },
-    { to: "deploy", label: "Deploy", badge: p.model_count ? `${p.model_count} model${p.model_count === 1 ? "" : "s"}` : undefined },
+  const toCheck = s.by_status.needs_review || s.audit_pending;
+  const steps: { to: string; label: string; count?: number; attention?: boolean; end?: boolean }[] = [
+    { to: "", label: "Photos", count: s.total, end: true },
+    { to: "label", label: "Label" },
+    { to: "review", label: "Check", count: toCheck, attention: true },
+    { to: "train", label: "Train" },
+    { to: "deploy", label: "Use" },
   ];
 
   const ctx: ProjectCtx = {
@@ -121,114 +105,101 @@ export default function ProjectLayout() {
     },
   };
 
-  const startRename = () => {
-    const el = title.current;
-    if (!el) return;
-    el.focus();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-  };
-
   return (
-    <main className="page">
-      <div className="project-head">
-        <div className="project-title">
-          <h1
-            ref={title}
-            contentEditable
-            suppressContentEditableWarning
-            spellCheck={false}
-            onBlur={(e) => {
-              const v = e.currentTarget.textContent?.trim();
-              if (v && v !== p.name) rename.mutate(v);
-              else e.currentTarget.textContent = p.name;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === "Escape") {
-                e.preventDefault();
-                if (e.key === "Escape") e.currentTarget.textContent = p.name;
-                e.currentTarget.blur();
-              }
-            }}
-            title="Click to rename"
-          >
-            {p.name}
-          </h1>
-          <div className="class-chips">
-            {p.classes.map((c) => (
-              <span className="class-chip" key={c.id}>
-                <i style={{ background: c.color }} aria-hidden />
-                {c.name}
-              </span>
-            ))}
-            <Link to="label" className="chip-link">
-              {p.classes.length ? "Edit" : "Add what to find"}
-            </Link>
-          </div>
-        </div>
-        <Menu label="Detector options" className="btn ghost icon" trigger={<MoreHorizontal size={20} />}>
+    <>
+      <TopBar>
+        <Menu
+          label="Detector options"
+          className="detector-name"
+          align="start"
+          trigger={
+            <>
+              <span className="ellipsis">{p.name}</span>
+              <ChevronDown size={16} />
+            </>
+          }
+        >
           {(close) => (
             <>
               <MenuItem
                 icon={<Pencil size={16} />}
                 onClick={() => {
                   close();
-                  setTimeout(startRename, 0);
+                  setRenaming(true);
                 }}
               >
                 Rename
+              </MenuItem>
+              <MenuItem
+                icon={<Smartphone size={16} />}
+                onClick={() => {
+                  close();
+                  setPhoneOpen(true);
+                }}
+              >
+                Open on another device
               </MenuItem>
               <MenuItem
                 icon={<Trash2 size={16} />}
                 danger
                 onClick={() => {
                   close();
-                  setConfirmDelete(true);
+                  navigate("/");
+                  deleteDetector(qc, p);
                 }}
               >
-                Delete detector…
+                Delete detector
               </MenuItem>
             </>
           )}
         </Menu>
-      </div>
+        <nav className="steps" aria-label="Steps">
+          {steps.map((st) => (
+            <NavLink key={st.label} to={st.to} end={st.end} className="step">
+              {st.label}
+              {!!st.count && <span className={`num ${st.attention ? "attention" : "faint"}`}>{st.count}</span>}
+            </NavLink>
+          ))}
+        </nav>
+      </TopBar>
 
-      <ConfirmDialog
-        open={confirmDelete}
-        title={`Delete “${p.name}”?`}
-        confirmLabel={remove.isPending ? "Deleting…" : "Delete detector"}
-        busy={remove.isPending}
-        onConfirm={() => remove.mutate()}
-        onClose={() => setConfirmDelete(false)}
-      >
-        <p>
-          This removes its {s.total} image{s.total === 1 ? "" : "s"}, every label and {p.model_count ? `all ${p.model_count} trained model${p.model_count === 1 ? "" : "s"}` : "any trained models"}. It can’t be undone.
-        </p>
-        {remove.isError && <p className="error small" style={{ marginTop: "0.75rem" }}>Couldn’t delete: {(remove.error as Error).message}</p>}
-      </ConfirmDialog>
+      {activeJob && <JobProgress job={activeJob} onCancel={() => cancel.mutate(activeJob.id)} />}
+      {phoneOpen && <PhoneLinkDialog path={window.location.pathname} onClose={() => setPhoneOpen(false)} />}
+      <RenameDialog open={renaming} name={p.name} onClose={() => setRenaming(false)} onSave={(n) => rename.mutate(n)} />
 
-      <nav className="steps" aria-label="Pipeline" ref={stepsNav}>
-        {steps.map((st, i) => (
-          <NavLink key={st.label} to={st.to} end={st.end} className="step" title={st.title}>
-            <span className="step-n num">{i + 1}</span>
-            <span className="step-label">{st.label}</span>
-            {st.badge && <span className={`step-badge num ${st.attention ? "attention" : ""}`}>{st.badge}</span>}
-          </NavLink>
-        ))}
-      </nav>
-
-      {activeJob && (
-        <div className="job-strip">
-          <JobProgress job={activeJob} onCancel={() => cancel.mutate(activeJob.id)} />
-        </div>
-      )}
-
-      <div className="step-body" key={stepKey}>
+      <main className="page" key={stepKey}>
         <Outlet context={ctx} />
-      </div>
-    </main>
+      </main>
+    </>
+  );
+}
+
+function RenameDialog({ open, name, onClose, onSave }: { open: boolean; name: string; onClose: () => void; onSave: (name: string) => void }) {
+  const [value, setValue] = useState(name);
+  useEffect(() => {
+    if (open) setValue(name);
+  }, [open, name]);
+  const v = value.trim();
+  return (
+    <Dialog open={open} title="Rename detector" onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (v && v !== name) onSave(v);
+          onClose();
+        }}
+      >
+        <input type="text" aria-label="Name" value={value} maxLength={120} onChange={(e) => setValue(e.target.value)} autoFocus />
+        <div className="row end">
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn" disabled={!v}>
+            Rename
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

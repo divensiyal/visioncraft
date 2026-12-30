@@ -35,7 +35,7 @@ class LocalWorker(Worker):
         storage = get_storage()
         teacher = _get_teacher()
         n = len(task.items)
-        on_progress(0.01, "loading teacher models")
+        on_progress(0.01, "starting up")
         with tempfile.TemporaryDirectory() as tmp:
             for i, (image_id, key) in enumerate(task.items):
                 if hasattr(storage, "local_path"):
@@ -43,13 +43,13 @@ class LocalWorker(Worker):
                 else:
                     path = storage.download_to(key, Path(tmp) / f"{image_id}{Path(key).suffix}")
                 label_images(teacher, [(image_id, path)], task.class_prompts, task.preset, on_result=on_votes)
-                on_progress((i + 1) / n, f"labelled {i + 1}/{n} images")
+                on_progress((i + 1) / n, f"{i + 1} of {n} photos")
         return {"device": teacher.device}
 
     def train(self, task: TrainTask, on_progress: ProgressFn) -> dict:
         from ..core.trainer import train_student
 
-        on_progress(0.02, "starting training")
+        on_progress(0.02, "starting up")
         return train_student(
             task.dataset_dir / "data.yaml",
             task.out_dir,
