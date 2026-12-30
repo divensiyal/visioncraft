@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
@@ -15,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_image, get_project
-from ..models import Annotation, Image, Job, Project
+from ..models import Annotation, Image, Job, Project, new_id
 from ..services import consensus_for, project_settings, refresh_audit_sample, remap_votes, review_queue
 from ..storage import get_storage, safe_delete_keys
 
@@ -30,12 +32,22 @@ REDIRECT_CACHE_SECONDS = 3000
 
 
 def _normalise(data: bytes) -> tuple[bytes, bytes, int, int]:
-    """Apply EXIF rotation, convert to RGB, cap resolution, re-encode as JPEG.
+    """Upright RGB JPEG of at most ``MAX_SIDE``, plus a thumbnail.
 
     Doing this once at upload means the browser, the teachers and the student all see
-    exactly the same pixels (phone photos otherwise come out sideways).
+    exactly the same pixels (phone photos otherwise come out sideways). Free servers have
+    very little CPU and memory, so a photo that is already in that shape is stored as it is,
+    and big JPEGs are decoded at a reduced size.
     """
     with PILImage.open(io.BytesIO(data)) as im:
+        # EXIF can hold a rotation and the place a photo was taken: never store it as is
+        ready = im.format == "JPEG" and im.mode == "RGB" and max(im.size) <= MAX_SIDE and not im.getexif()
+        if ready:
+            w, h = im.size
+            im.draft("RGB", (THUMB, THUMB))
+            im.thumbnail((THUMB, THUMB), PILImage.LANCZOS)  # reads the whole file, so broken ones fail here
+            return data, _jpeg(im, 80), w, h
+        im.draft("RGB", (MAX_SIDE, MAX_SIDE))
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA", "P"):
             im = im.convert("RGBA")
@@ -45,13 +57,15 @@ def _normalise(data: bytes) -> tuple[bytes, bytes, int, int]:
         else:
             im = im.convert("RGB")
         im.thumbnail((MAX_SIDE, MAX_SIDE), PILImage.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=92)
-        thumb = im.copy()
-        thumb.thumbnail((THUMB, THUMB), PILImage.LANCZOS)
-        tbuf = io.BytesIO()
-        thumb.save(tbuf, "JPEG", quality=80)
-        return buf.getvalue(), tbuf.getvalue(), im.width, im.height
+        full, (w, h) = _jpeg(im, 92), im.size
+        im.thumbnail((THUMB, THUMB), PILImage.LANCZOS)
+        return full, _jpeg(im, 80), w, h
+
+
+def _jpeg(im: PILImage.Image, quality: int) -> bytes:
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
 
 
 def image_out(img: Image) -> dict:
@@ -73,55 +87,63 @@ def image_out(img: Image) -> dict:
     return d
 
 
-def _add_image(db: Session, p: Project, filename: str, data: bytes) -> Image | str:
-    """Store one picture. Returns the new image, or the reason it was skipped."""
-    s = get_settings()
-    if len(data) > s.max_upload_mb * 1024 * 1024:
-        return f"larger than {s.max_upload_mb} MB"
-    sha = hashlib.sha256(data).hexdigest()
+# How many photos are decoded at once, over all requests. Decoding is what needs memory.
+_decoding = threading.Semaphore(2)
+STORE_THREADS = 4
+
+
+def _store_photo(p_id: str, name: str, sha: str, data: bytes) -> Image | str:
+    """Convert one photo and save its files. Returns its (unsaved) row, or why it was skipped."""
     try:
-        full, thumb, w, h = _normalise(data)
+        with _decoding:
+            full, thumb, w, h = _normalise(data)
     except (UnidentifiedImageError, OSError, ValueError, PILImage.DecompressionBombError):
         return "not an image"
-    # The slow work is done: start a fresh, short transaction, so that two uploads at once
-    # don't lock each other out on SQLite.
-    db.commit()
-    if db.scalar(select(Image.id).where(Image.project_id == p.id, Image.sha256 == sha)):
-        return "duplicate"
-    img = Image(project_id=p.id, filename=filename[:255], storage_key="", thumb_key="", width=w, height=h, sha256=sha)
-    db.add(img)
-    db.flush()
-    img.storage_key = f"projects/{p.id}/images/{img.id}.jpg"
-    img.thumb_key = f"projects/{p.id}/thumbs/{img.id}.jpg"
+    iid = new_id()
+    img = Image(id=iid, project_id=p_id, filename=name[:255], width=w, height=h, sha256=sha, annotations=[])
+    img.storage_key = f"projects/{p_id}/images/{iid}.jpg"
+    img.thumb_key = f"projects/{p_id}/thumbs/{iid}.jpg"
     storage = get_storage()
     storage.put_bytes(img.storage_key, full, "image/jpeg")
     storage.put_bytes(img.thumb_key, thumb, "image/jpeg")
-    db.commit()
     return img
 
 
-def _image_count(db: Session, p: Project) -> int:
-    return db.scalar(select(func.count()).where(Image.project_id == p.id)) or 0
-
-
+# A plain ``def`` on purpose: FastAPI then runs it in a thread. As ``async def`` this slow
+# work froze every other request, long enough for the host to think the server had died.
 @router.post("/projects/{project_id}/images", status_code=201)
-async def upload_images(
+def upload_images(
     files: list[UploadFile] = File(...), p: Project = Depends(get_project), db: Session = Depends(get_db)
 ):
-    limit = get_settings().max_images_per_project
-    count = _image_count(db, p)
-    created, skipped = [], []
+    s = get_settings()
+    pid = p.id
+    room = s.max_images_per_project - (db.scalar(select(func.count()).where(Image.project_id == pid)) or 0)
+    max_bytes = s.max_upload_mb * 1024 * 1024
+    batch = []
     for f in files:
-        name = f.filename or "image"
-        if count >= limit:
+        data = f.file.read(max_bytes + 1)
+        batch.append((f.filename or "image", hashlib.sha256(data).hexdigest(), data))
+    known = set(
+        db.scalars(select(Image.sha256).where(Image.project_id == pid, Image.sha256.in_([sha for _, sha, _ in batch])))
+    )
+    skipped, todo = [], []
+    for name, sha, data in batch:
+        if len(data) > max_bytes:
+            skipped.append({"filename": name, "reason": f"larger than {s.max_upload_mb} MB"})
+        elif sha in known:
+            skipped.append({"filename": name, "reason": "duplicate"})
+        elif len(todo) >= room:
             skipped.append({"filename": name, "reason": "project image limit reached"})
-            continue
-        result = _add_image(db, p, name, await f.read())
-        if isinstance(result, str):
-            skipped.append({"filename": name, "reason": result})
-            continue
-        created.append(result)
-        count += 1
+        else:
+            known.add(sha)
+            todo.append((pid, name, sha, data))
+    db.commit()  # hold no database connection or lock during the slow part
+
+    with ThreadPoolExecutor(STORE_THREADS) as pool:
+        results = list(pool.map(lambda job: _store_photo(*job), todo))
+    created = [r for r in results if isinstance(r, Image)]
+    skipped += [{"filename": t[1], "reason": r} for t, r in zip(todo, results, strict=True) if isinstance(r, str)]
+    db.add_all(created)
     db.commit()
     return {"created": [image_out(i) for i in created], "skipped": skipped}
 

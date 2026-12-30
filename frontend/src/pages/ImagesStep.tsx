@@ -9,7 +9,7 @@ import { api, fileUrl, type ImageItem, type Status } from "../lib/api";
 import { filesFromDrop, framesFromVideo, isImage, isVideo, shrinkForUpload } from "../lib/media";
 import { toast } from "../lib/toast";
 import { deleteImages, useHidden } from "../lib/undo";
-import { downloadPhotos, searchPhotos } from "../lib/webphotos";
+import { downloadPhotos, searchPhotos, type WebPhoto } from "../lib/webphotos";
 import { useProject } from "./ProjectLayout";
 
 const FILTERS: { key: "" | Status; label: string }[] = [
@@ -45,6 +45,7 @@ interface UploadState {
   phaseProgress?: number;
   finished?: boolean;
   stopped?: boolean;
+  waiting?: boolean; // the server dropped out; trying again
   verb?: string; // what the strip says while working ("Uploading" by default)
   from?: string; // where the photos came from, shown when done
   notes?: string[]; // things worth knowing that aren't per-file problems
@@ -206,6 +207,10 @@ export default function ImagesStep() {
     uploading.current = true;
     const state: UploadState = { done: 0, total: files.length, added: 0, skipped: [] };
     const show = () => setUpload({ ...state });
+    const setWaiting = (w: boolean) => {
+      state.waiting = w;
+      show();
+    };
     show();
 
     // Videos: cut frames locally, then upload them like photos.
@@ -234,8 +239,8 @@ export default function ImagesStep() {
         const batch: File[] = [];
         for (const f of files.slice(start, start + BATCH)) batch.push(await shrinkForUpload(f));
         try {
-          const r = await api.upload(project.id, batch);
-          state.added += r.created.length;
+          const r = await api.upload(project.id, batch, { onWaiting: setWaiting, stopped: () => stopUpload.current });
+          state.added += r.added;
           state.skipped.push(...r.skipped.map((x) => `${x.filename}: ${x.reason}`));
         } catch (e) {
           state.skipped.push(`${batch.length} files: ${(e as Error).message}`);
@@ -266,19 +271,29 @@ export default function ImagesStep() {
     const state: UploadState = { done: 0, total: target, added: 0, skipped: [], notes: [], verb: `Finding photos of “${query}”:` };
     const sources = new Set<string>();
     const show = () => setUpload({ ...state, notes: [...state.notes!] });
+    const setWaiting = (w: boolean) => {
+      state.waiting = w;
+      show();
+    };
+    const fetchBatch = async (photos: WebPhoto[]) => {
+      const files = await downloadPhotos(photos, abort.signal);
+      return Promise.all(files.map((f) => shrinkForUpload(f, { always: true })));
+    };
     show();
     try {
       search: for await (const page of searchPhotos(query, abort.signal)) {
         if (page.problem) state.notes!.push(page.problem);
+        let coming = page.photos.length ? fetchBatch(page.photos.slice(0, BATCH)) : null;
         for (let i = 0; i < page.photos.length; i += BATCH) {
-          const files = await downloadPhotos(page.photos.slice(i, i + BATCH), abort.signal);
+          const files = await coming!;
           if (abort.signal.aborted) break search;
+          // download the next few while these upload
+          coming = fetchBatch(page.photos.slice(i + BATCH, i + 2 * BATCH));
           if (!files.length) continue;
-          const small = await Promise.all(files.map(shrinkForUpload));
-          const r = await api.upload(project.id, small.slice(0, target - state.added));
-          state.added += r.created.length;
+          const r = await api.upload(project.id, files.slice(0, target - state.added), { onWaiting: setWaiting, stopped: () => abort.signal.aborted });
+          state.added += r.added;
           state.done = state.added;
-          if (r.created.length) sources.add(page.source);
+          if (r.added) sources.add(page.source);
           show();
           refreshGrid();
           if (state.added >= target) break search;
@@ -289,10 +304,12 @@ export default function ImagesStep() {
         }
       }
     } catch (e) {
-      state.notes!.push(`Stopped early: ${(e as Error).message}`);
+      if (!abort.signal.aborted) state.notes!.push(`Stopped early: ${(e as Error).message}`);
     }
     const stopped = abort.signal.aborted;
-    if (!stopped && state.added < target) {
+    abort.abort(); // drop downloads that are no longer needed
+    const cutShort = state.notes!.some((n) => n.startsWith("Stopped early"));
+    if (!stopped && !cutShort && state.added < target) {
       state.notes!.push(
         state.added
           ? `Those are all the usable photos for “${query}”. Search again with other words for more.`
@@ -487,6 +504,13 @@ export default function ImagesStep() {
               <div className="tile skeleton" key={i} />
             ))}
           </div>
+        ) : images.isError && !items.length ? (
+          <div className="error">
+            Couldn’t load your photos.
+            <button className="btn small" onClick={() => void images.refetch()}>
+              Try again
+            </button>
+          </div>
         ) : items.length === 0 ? (
           <p className="muted">{filter ? "None right now." : "Your photos will show up here."}</p>
         ) : (
@@ -545,6 +569,7 @@ function UploadPanel({ upload, onStop, onClose }: { upload: UploadState; onStop:
         )}
       </div>
       {!upload.finished && <Progress value={frac} />}
+      {upload.waiting && !upload.finished && <p className="small muted">The server isn’t answering. Waiting for it to come back, then carrying on.</p>}
       {upload.notes?.map((n) => (
         <p key={n} className="small muted">
           {n}

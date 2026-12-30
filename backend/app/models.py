@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
 
-def _uid() -> str:
+def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
@@ -37,7 +37,7 @@ DEFAULT_PROJECT_SETTINGS = {
 class Project(Base):
     __tablename__ = "projects"
 
-    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=_uid)
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=new_id)
     workspace: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -74,7 +74,7 @@ class LabelClass(Base):
 class Image(Base):
     __tablename__ = "images"
 
-    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=_uid)
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(255))
     storage_key: Mapped[str] = mapped_column(String(255))
@@ -123,7 +123,7 @@ class Annotation(Base):
 class Job(Base):
     __tablename__ = "jobs"
 
-    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=_uid)
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16))  # label | train
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued|running|succeeded|failed
@@ -142,7 +142,7 @@ class Job(Base):
 class TrainedModel(Base):
     __tablename__ = "trained_models"
 
-    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=_uid)
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     job_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
     name: Mapped[str] = mapped_column(String(120))
