@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { LastRunFailed, pct } from "../components/bits";
 import { Segmented } from "../components/ui";
-import { WordSlot } from "../components/WordSlot";
+import { splitWords, WordSlot } from "../components/WordSlot";
 import { api, type ClassInput, type LabelClass, type ProjectSettings } from "../lib/api";
 import { toast } from "../lib/toast";
 import { finishDeletes } from "../lib/undo";
@@ -79,6 +79,8 @@ export default function LabelStep() {
       },
     });
   };
+  const [draft, setDraft] = useState("");
+  const withNew = (names: string[]) => [...shown.map(toInput), ...names.filter((n) => !shown.some((c) => c.name.toLowerCase() === n)).map((n) => ({ name: n, prompts: [] }))];
   const vague = shown.find((c) => AMBIGUOUS[c.name.trim().toLowerCase()]);
 
   // ---- run
@@ -86,6 +88,13 @@ export default function LabelStep() {
   const label = useMutation({
     mutationFn: async (scope: "new" | "stale" | "all") => {
       await finishDeletes();
+      // a word still being typed counts too; photos labelled without it are looked at again
+      const next = withNew(splitWords(draft));
+      if (next.length > shown.length) {
+        await saveClasses.mutateAsync(next);
+        setDraft("");
+        scope = "stale";
+      }
       return api.startLabel(project.id, { scope, preset });
     },
     onSuccess: () => {
@@ -115,11 +124,17 @@ export default function LabelStep() {
           Find{" "}
           <WordSlot
             words={shown.map((c) => ({ key: String(c.id), text: c.name, color: c.color }))}
-            onAdd={(names) => save([...classes.filter((c) => !removing.includes(c.id)).map(toInput), ...names.map((n) => ({ name: n, prompts: [] }))])}
+            draft={draft}
+            onDraft={setDraft}
+            onAdd={(names) => save(withNew(names))}
+            onBlur={() => {
+              const names = splitWords(draft);
+              setDraft("");
+              if (withNew(names).length > shown.length) save(withNew(names));
+            }}
             onRemove={(k) => removeClass(Number(k))}
             label="What to find. Separate several things with commas."
             empty="something"
-            more="and…"
           />{" "}
           in {s.total === 1 ? "1 photo" : `${s.total} photos`}.
         </h1>
@@ -164,7 +179,12 @@ export default function LabelStep() {
               Add photos first
             </Link>
           ) : todo > 0 ? (
-            <button className="btn big" disabled={!!activeJob || !shown.length || label.isPending || saveClasses.isPending || removing.length > 0} onClick={() => label.mutate(s.stale ? "stale" : "new")}>
+            <button
+              className="btn big"
+              disabled={!!activeJob || !withNew(splitWords(draft)).length || label.isPending || saveClasses.isPending || removing.length > 0}
+              onMouseDown={(e) => e.preventDefault()} // the text box keeps the cursor, so nothing moves before the click lands
+              onClick={() => label.mutate(s.stale ? "stale" : "new")}
+            >
               {activeJob?.kind === "label" ? "Labelling…" : s.stale ? `Label ${s.stale} photos again` : `Label ${s.by_status.new} photo${s.by_status.new === 1 ? "" : "s"}`}
             </button>
           ) : review > 0 ? (

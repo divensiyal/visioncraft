@@ -486,6 +486,21 @@ input.slot-input {
   line-height: 1.05;
   field-sizing: content;
 }
+.slot-next {
+  margin-left: 0.25em;
+  padding: 0;
+  border: 0;
+  border-bottom: 0.07em dashed var(--blue);
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: 1.05;
+  cursor: pointer;
+}
+.slot-next:hover {
+  color: var(--ink-2);
+}
 input.slot-input::placeholder {
   color: var(--ink-3);
   opacity: 1;

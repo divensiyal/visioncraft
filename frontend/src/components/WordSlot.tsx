@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 export interface Word {
   key: string;
@@ -6,46 +6,46 @@ export interface Word {
   color?: string;
 }
 
-const split = (raw: string) =>
+export const splitWords = (raw: string) =>
   raw
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
 
-/** The fill-in-the-blank part of a sentence: "Find [soccer ball ✕] and… in my photos." */
+/** The fill-in-the-blank part of a sentence: "Find [soccer ball ✕] and… in my photos."
+ *
+ * The parent holds the word being typed (``draft``), so its main button can use that word
+ * without the person having to press Enter first. */
 export function WordSlot({
   words,
+  draft,
+  onDraft,
   onAdd,
   onRemove,
   onEnterEmpty,
-  onDraft,
+  onBlur,
   label,
   empty,
-  more = "and…",
   autoFocus,
 }: {
   words: Word[];
+  draft: string;
+  onDraft: (text: string) => void;
   onAdd: (names: string[]) => void;
   onRemove: (key: string) => void;
   onEnterEmpty?: () => void;
-  onDraft?: (names: string[]) => void;
+  onBlur?: () => void;
   label: string;
   empty: string;
-  more?: string;
   autoFocus?: boolean;
 }) {
-  const [draft, setDraft] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const change = (v: string) => {
-    setDraft(v);
-    onDraft?.(split(v));
-  };
   const commit = (raw: string) => {
-    const names = split(raw).filter((n) => !words.some((w) => w.text.toLowerCase() === n));
-    change("");
+    const names = splitWords(raw).filter((n) => !words.some((w) => w.text.toLowerCase() === n));
+    onDraft("");
     if (names.length) onAdd(names);
   };
-  const placeholder = words.length ? more : empty;
+  const placeholder = words.length ? "and…" : empty;
   return (
     <span className="slot">
       {words.map((w) => (
@@ -68,8 +68,8 @@ export function WordSlot({
         aria-label={label}
         placeholder={placeholder}
         value={draft}
-        size={Math.max(draft.length + 1, placeholder.length)}
-        onChange={(e) => (e.target.value.endsWith(",") ? commit(e.target.value) : change(e.target.value))}
+        size={(draft || placeholder).length}
+        onChange={(e) => (e.target.value.endsWith(",") ? commit(e.target.value) : onDraft(e.target.value))}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
@@ -78,9 +78,23 @@ export function WordSlot({
           }
           if (e.key === "Backspace" && !draft && words.length) onRemove(words[words.length - 1].key);
         }}
-        onBlur={() => draft.trim() && commit(draft)}
+        onBlur={onBlur}
         autoFocus={autoFocus}
       />
+      {/* The next blank is there from the first letter on, so it's clear you can add more. */}
+      {draft.trim() && (
+        <button
+          className="slot-next"
+          aria-label="Add another thing to find"
+          onMouseDown={(e) => e.preventDefault()} // keep the cursor in the text box
+          onClick={() => {
+            commit(draft);
+            input.current?.focus();
+          }}
+        >
+          and…
+        </button>
+      )}
     </span>
   );
 }
