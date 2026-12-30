@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
+import urllib.error
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
@@ -12,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from .. import webphotos
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_image, get_project
@@ -20,6 +23,7 @@ from ..services import consensus_for, project_settings, refresh_audit_sample, re
 from ..storage import get_storage, safe_delete_keys
 
 router = APIRouter(prefix="/api", tags=["images"])
+log = logging.getLogger("visioncraft.images")
 
 MAX_SIDE = 2048
 THUMB = 360
@@ -73,50 +77,103 @@ def image_out(img: Image) -> dict:
     return d
 
 
+def _add_image(db: Session, p: Project, filename: str, data: bytes) -> Image | str:
+    """Store one picture. Returns the new image, or the reason it was skipped."""
+    s = get_settings()
+    if len(data) > s.max_upload_mb * 1024 * 1024:
+        return f"larger than {s.max_upload_mb} MB"
+    sha = hashlib.sha256(data).hexdigest()
+    if db.scalar(select(Image.id).where(Image.project_id == p.id, Image.sha256 == sha)):
+        return "duplicate"
+    try:
+        full, thumb, w, h = _normalise(data)
+    except (UnidentifiedImageError, OSError, ValueError, PILImage.DecompressionBombError):
+        return "not an image"
+    img = Image(project_id=p.id, filename=filename[:255], storage_key="", thumb_key="", width=w, height=h, sha256=sha)
+    db.add(img)
+    db.flush()
+    img.storage_key = f"projects/{p.id}/images/{img.id}.jpg"
+    img.thumb_key = f"projects/{p.id}/thumbs/{img.id}.jpg"
+    storage = get_storage()
+    storage.put_bytes(img.storage_key, full, "image/jpeg")
+    storage.put_bytes(img.thumb_key, thumb, "image/jpeg")
+    return img
+
+
+def _image_count(db: Session, p: Project) -> int:
+    return db.scalar(select(func.count()).where(Image.project_id == p.id)) or 0
+
+
 @router.post("/projects/{project_id}/images", status_code=201)
 async def upload_images(
     files: list[UploadFile] = File(...), p: Project = Depends(get_project), db: Session = Depends(get_db)
 ):
-    s = get_settings()
-    storage = get_storage()
-    count = db.scalar(select(func.count()).where(Image.project_id == p.id)) or 0
+    limit = get_settings().max_images_per_project
+    count = _image_count(db, p)
     created, skipped = [], []
     for f in files:
-        if count >= s.max_images_per_project:
-            skipped.append({"filename": f.filename, "reason": "project image limit reached"})
+        name = f.filename or "image"
+        if count >= limit:
+            skipped.append({"filename": name, "reason": "project image limit reached"})
             continue
-        data = await f.read()
-        if len(data) > s.max_upload_mb * 1024 * 1024:
-            skipped.append({"filename": f.filename, "reason": f"larger than {s.max_upload_mb} MB"})
+        result = _add_image(db, p, name, await f.read())
+        if isinstance(result, str):
+            skipped.append({"filename": name, "reason": result})
             continue
-        sha = hashlib.sha256(data).hexdigest()
-        if db.scalar(select(Image.id).where(Image.project_id == p.id, Image.sha256 == sha)):
-            skipped.append({"filename": f.filename, "reason": "duplicate"})
-            continue
-        try:
-            full, thumb, w, h = _normalise(data)
-        except (UnidentifiedImageError, OSError):
-            skipped.append({"filename": f.filename, "reason": "not an image"})
-            continue
-        img = Image(
-            project_id=p.id,
-            filename=(f.filename or "image")[:255],
-            storage_key="",
-            thumb_key="",
-            width=w,
-            height=h,
-            sha256=sha,
-        )
-        db.add(img)
-        db.flush()
-        img.storage_key = f"projects/{p.id}/images/{img.id}.jpg"
-        img.thumb_key = f"projects/{p.id}/thumbs/{img.id}.jpg"
-        storage.put_bytes(img.storage_key, full, "image/jpeg")
-        storage.put_bytes(img.thumb_key, thumb, "image/jpeg")
-        created.append(img)
+        created.append(result)
         count += 1
     db.commit()
     return {"created": [image_out(i) for i in created], "skipped": skipped}
+
+
+class ImportIn(BaseModel):
+    query: str = Field(min_length=2, max_length=80)
+    want: int = Field(default=25, ge=1, le=50)
+    cursor: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/projects/{project_id}/images/import")
+def import_web_photos(body: ImportIn, p: Project = Depends(get_project), db: Session = Depends(get_db)):
+    """Add free photos from Wikimedia Commons (then Openverse) that match ``query``.
+
+    Each call reads one page of search results and adds at most ``want`` photos, then
+    returns ``cursor`` for the next page (null when nothing is left). The browser calls
+    again until it has as many as the person asked for.
+    """
+    try:
+        source, _ = webphotos.parse_cursor(body.cursor)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    query = " ".join(body.query.split())
+    out = {"created": [], "credits": [], "skipped": 0, "source": webphotos.SOURCE_NAMES[source], "note": None}
+    try:
+        found, cursor = webphotos.search(query, body.cursor)
+    except Exception as e:  # noqa: BLE001 - a source that is down or rate-limited is skipped
+        log.warning("photo search on %s failed: %s", source, e)
+        busy = isinstance(e, urllib.error.HTTPError) and e.code == 429
+        name = webphotos.SOURCE_NAMES[source]
+        out["note"] = (
+            f"{name} is busy right now, so it was skipped." if busy else f"{name} didn't answer, so it was skipped."
+        )
+        return {**out, "cursor": webphotos.next_source(source)}
+
+    s = get_settings()
+    room = s.max_images_per_project - _image_count(db, p)
+    if room <= 0:
+        return {**out, "cursor": None, "note": "This detector already has the most images allowed."}
+    want = min(body.want, room)
+    for photo, data in webphotos.download_all(found, s.max_upload_mb * 1024 * 1024):
+        if len(out["created"]) >= want:
+            break
+        name = photo.title or f"{photo.source} photo.jpg"
+        result = _add_image(db, p, name, data)
+        if isinstance(result, str):
+            out["skipped"] += 1
+            continue
+        out["created"].append(result)
+        out["credits"].append({"image_id": result.id, **photo.credit()})
+    db.commit()
+    return {**out, "created": [image_out(i) for i in out["created"]], "cursor": cursor}
 
 
 @router.get("/projects/{project_id}/images")

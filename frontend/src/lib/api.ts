@@ -128,6 +128,24 @@ export interface Project {
   model_count?: number;
 }
 
+export interface PhotoCredit {
+  image_id: string;
+  title: string;
+  creator: string;
+  license: string;
+  page: string;
+}
+
+/** One page of "Find photos online". Call again with ``cursor`` until it is null. */
+export interface PhotoImport {
+  created: ImageItem[];
+  credits: PhotoCredit[];
+  skipped: number;
+  cursor: string | null;
+  source: string;
+  note: string | null;
+}
+
 export interface ImageItem {
   id: string;
   filename: string;
@@ -293,6 +311,8 @@ export const api = {
       body: fd,
     });
   },
+  importPhotos: (id: string, body: { query: string; want: number; cursor: string | null }) =>
+    request<PhotoImport>(`/api/projects/${id}/images/import`, { method: "POST", body: json(body) }),
   reviewQueue: (id: string) => request<ImageItem[]>(`/api/projects/${id}/review/queue`),
   image: (imageId: string) => request<ImageDetail>(`/api/images/${imageId}`),
   saveReview: (imageId: string, boxes: Box[]) =>

@@ -1,10 +1,10 @@
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CheckSquare, Film, FolderOpen, ImagePlus, Images, Plus, Trash2, Upload, X } from "lucide-react";
+import { Check, CheckSquare, Film, FolderOpen, Globe, ImagePlus, Images, Plus, Trash2, Upload, X } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Progress } from "../components/bits";
-import { Menu, MenuItem } from "../components/ui";
+import { Dialog, Menu, MenuItem } from "../components/ui";
 import { api, fileUrl, type ImageItem, type Status } from "../lib/api";
 import { deleteImagesWithUndo, useHiddenImages } from "../lib/deletes";
 import { filesFromDrop, framesFromVideo, isImage, isVideo, shrinkForUpload } from "../lib/media";
@@ -33,6 +33,8 @@ const BATCH = 8;
 const PARALLEL_UPLOADS = 2;
 const FRAME_CHOICES = [30, 60, 120];
 const ANIMATE_UP_TO = 300; // above this many tiles, skip the layout animation on delete
+const FIND_CHOICES = [50, 100, 200, 300];
+const FIND_PER_CALL = 25; // photos the server adds per request, so each call stays short
 
 interface UploadState {
   done: number;
@@ -43,6 +45,9 @@ interface UploadState {
   phaseProgress?: number;
   finished?: boolean;
   stopped?: boolean;
+  verb?: string; // what the strip says while working ("Uploading" by default)
+  from?: string; // where the photos came from, shown when done
+  notes?: string[]; // things worth knowing that aren't per-file problems
 }
 
 export default function ImagesStep() {
@@ -53,6 +58,7 @@ export default function ImagesStep() {
   const [upload, setUpload] = useState<UploadState | null>(null);
   const [framesPerVideo, setFramesPerVideo] = useState(60);
   const [dragging, setDragging] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string | null>(null);
@@ -245,6 +251,51 @@ export default function ImagesStep() {
     show();
     refreshGrid(true);
   }
+  // Free photos from Wikimedia Commons / Openverse, added by the server a page at a time.
+  async function findOnline(query: string, target: number) {
+    setFindOpen(false);
+    if (uploading.current) {
+      toast.show({ message: "Wait for the current upload to finish, then add more." });
+      return;
+    }
+    stopUpload.current = false;
+    uploading.current = true;
+    const state: UploadState = { done: 0, total: target, added: 0, skipped: [], notes: [], verb: `Finding photos of “${query}”:` };
+    const sources = new Set<string>();
+    const show = () => setUpload({ ...state, notes: [...state.notes!] });
+    show();
+    let cursor: string | null = null;
+    let calls = 0;
+    do {
+      try {
+        const r = await api.importPhotos(project.id, { query, want: Math.min(FIND_PER_CALL, target - state.added), cursor });
+        state.added += r.created.length;
+        state.done = state.added;
+        if (r.created.length) sources.add(r.source);
+        if (r.note && !state.notes!.includes(r.note)) state.notes!.push(r.note);
+        cursor = r.cursor;
+      } catch (e) {
+        state.notes!.push(`Stopped early: ${(e as Error).message}`);
+        break;
+      }
+      show();
+      refreshGrid();
+    } while (cursor && state.added < target && !stopUpload.current && ++calls < 60);
+    if (!stopUpload.current && state.added < target) {
+      state.notes!.push(
+        state.added
+          ? `That's every usable photo these sites have for “${query}”. Search again with other words (e.g. “football”) for more.`
+          : `No usable photos found for “${query}”. Try simpler words, like “ball” or “football”.`,
+      );
+    }
+    state.from = [...sources].join(" and ");
+    uploading.current = false;
+    state.finished = true;
+    state.stopped = stopUpload.current;
+    show();
+    refreshGrid(true);
+  }
+
   const handleFilesRef = useRef(handleFiles);
   handleFilesRef.current = handleFiles;
 
@@ -286,7 +337,7 @@ export default function ImagesStep() {
 
   // A clean upload tidies itself away; one with problems stays until dismissed.
   useEffect(() => {
-    if (!upload?.finished || upload.skipped.length) return;
+    if (!upload?.finished || upload.skipped.length || upload.notes?.length) return;
     const t = setTimeout(() => setUpload(null), 6000);
     return () => clearTimeout(t);
   }, [upload]);
@@ -321,6 +372,9 @@ export default function ImagesStep() {
           <h2>Add the photos to learn from</h2>
           <p className="muted">Drag photos, a folder or a video anywhere on this page, or pick them. 50 to 500 images of the scenes you care about works well.</p>
           <div className="row" style={{ justifyContent: "center" }}>
+            <button className="btn secondary" onClick={() => setFindOpen(true)}>
+              <Globe size={17} /> Find photos online
+            </button>
             <button className="btn" onClick={() => pick(photoInput)}>
               <Images size={17} /> Photos
             </button>
@@ -400,6 +454,16 @@ export default function ImagesStep() {
                   >
                     Video
                   </MenuItem>
+                  <MenuItem
+                    icon={<Globe size={17} />}
+                    hint="Free photos from Wikimedia Commons"
+                    onClick={() => {
+                      close();
+                      setFindOpen(true);
+                    }}
+                  >
+                    Find photos online
+                  </MenuItem>
                   <label className="menu-row small muted">
                     Photos per video
                     <select value={framesPerVideo} onChange={(e) => setFramesPerVideo(Number(e.target.value))} className="inline-select">
@@ -419,6 +483,7 @@ export default function ImagesStep() {
       )}
 
       {upload && <UploadPanel upload={upload} onStop={() => (stopUpload.current = true)} onClose={() => setUpload(null)} />}
+      <FindPhotosDialog open={findOpen} defaultQuery={project.classes[0]?.name ?? ""} onClose={() => setFindOpen(false)} onFind={(q, n) => void findOnline(q, n)} />
 
       {!noImagesAtAll &&
         (images.isLoading ? (
@@ -485,11 +550,12 @@ function UploadPanel({ upload, onStop, onClose }: { upload: UploadState; onStop:
           ) : upload.finished ? (
             <>
               <Check size={16} className="ok-ico" /> {upload.stopped ? "Stopped. " : ""}Added <strong className="num">{upload.added}</strong> image{upload.added === 1 ? "" : "s"}
+              {upload.from && <span className="muted"> from {upload.from}</span>}
               {upload.skipped.length > 0 && <span className="muted">, {upload.skipped.length} skipped</span>}
             </>
           ) : (
             <>
-              Uploading <span className="num">{upload.done}</span> of <span className="num">{upload.total}</span>
+              {upload.verb ?? "Uploading"} <span className="num">{upload.done}</span> of <span className="num">{upload.total}</span>
             </>
           )}
         </span>
@@ -511,6 +577,11 @@ function UploadPanel({ upload, onStop, onClose }: { upload: UploadState; onStop:
         </span>
       </div>
       {!upload.finished && <Progress value={frac} />}
+      {upload.notes?.map((n) => (
+        <p key={n} className="small muted">
+          {n}
+        </p>
+      ))}
       {upload.skipped.length > 0 && (
         <details className="small muted">
           <summary>Why were some skipped?</summary>
@@ -582,3 +653,50 @@ const Thumb = memo(function Thumb({
     </div>
   );
 });
+
+function FindPhotosDialog({ open, defaultQuery, onClose, onFind }: { open: boolean; defaultQuery: string; onClose: () => void; onFind: (query: string, count: number) => void }) {
+  const [query, setQuery] = useState(defaultQuery);
+  const [count, setCount] = useState(200);
+  useEffect(() => {
+    if (open) setQuery(defaultQuery);
+  }, [open, defaultQuery]);
+  const q = query.trim();
+  return (
+    <Dialog open={open} title="Find photos online" onClose={onClose}>
+      <form
+        className="stack"
+        style={{ gap: "0.9rem" }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (q.length >= 2) onFind(q, count);
+        }}
+      >
+        <label className="field">
+          Photos of
+          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. soccer ball" maxLength={80} autoFocus />
+        </label>
+        <label className="field">
+          How many
+          <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
+            {FIND_CHOICES.map((n) => (
+              <option key={n} value={n}>
+                Up to {n}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="small muted">
+          Free photos from Wikimedia Commons and Openverse, shared under Creative Commons licences. Handy for trying VisionCraft out. For a detector you rely on, photos of your own scenes work best.
+        </p>
+        <div className="row" style={{ justifyContent: "flex-end", gap: "0.5rem" }}>
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn" disabled={q.length < 2}>
+            <Globe size={17} /> Find photos
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
