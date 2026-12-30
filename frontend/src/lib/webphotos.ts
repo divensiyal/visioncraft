@@ -26,15 +26,20 @@ export interface PhotoPage {
   problem?: string;
 }
 
+const TRIES = 5;
+
+/** Ask for JSON, waiting a little longer each time the site says it is busy. */
 async function getJson(url: string, signal: AbortSignal) {
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     const r = await fetch(url, { signal });
-    if (r.ok) return r.json();
-    if ((r.status === 429 || r.status >= 500) && attempt < 2) {
-      await new Promise((done) => setTimeout(done, 1500 * (attempt + 1)));
-      continue;
-    }
-    throw new Error(r.status === 429 ? "is busy" : `answered with an error (${r.status})`);
+    const data = r.ok ? await r.json() : null;
+    // Wikimedia reports a busy search inside a normal, "successful" answer
+    const busy = r.status === 429 || r.status >= 500 || String(data?.error?.code ?? "").includes("too-busy");
+    if (data && !data.error) return data;
+    if (!busy) throw new Error(`answered with an error (${data?.error?.code ?? r.status})`);
+    if (attempt >= TRIES) throw new Error("is busy right now");
+    await new Promise((done) => setTimeout(done, 1200 * attempt));
+    if (signal.aborted) throw new DOMException("stopped", "AbortError");
   }
 }
 
@@ -61,7 +66,6 @@ async function* wikimedia(query: string, signal: AbortSignal): AsyncGenerator<We
       iiurlwidth: "1280", // one of Wikimedia's standard sizes
     });
     const data = await getJson(`${WIKIMEDIA}?${params}`, signal);
-    if (data.error) throw new Error("couldn’t search right now");
     const pages: WikimediaPage[] = data.query?.pages ?? [];
     pages.sort((a, b) => (a.index ?? 0) - (b.index ?? 0)); // "index" is the search rank
     yield pages.flatMap((p) => {

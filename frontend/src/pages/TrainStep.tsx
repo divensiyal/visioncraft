@@ -97,7 +97,7 @@ export default function TrainStep() {
               {s.total ? "Label photos" : "Add photos"}
             </Link>
           )}
-          {ready && !activeJob && <span className="muted">Takes about {Math.max(3, Math.round(minutes / 5) * 5 || 3)} minutes. You can close this page.</span>}
+          {ready && !activeJob && <span className="muted">Takes about {Math.max(3, Math.round(minutes / 5) * 5 || 3)} minutes. Keep this page open meanwhile.</span>}
         </div>
         {advice && <p className="muted">{advice}</p>}
         {train.isError && <p className="error">{(train.error as Error).message}</p>}
@@ -151,7 +151,6 @@ export default function TrainStep() {
 
 function ModelRow({ m, onDelete }: { m: TrainedModel; onDelete: () => void }) {
   const r = m.report;
-  const val = r.train.val_vs_teacher_labels;
   const g = r.gold?.student;
   return (
     <article className="model">
@@ -162,13 +161,12 @@ function ModelRow({ m, onDelete }: { m: TrainedModel; onDelete: () => void }) {
             Finds <strong>{pct(g.recall)}</strong> of objects, and <strong>{pct(g.precision)}</strong> of what it finds is right.
             <span className="muted"> Tested on {r.gold_images} photos you checked.</span>
           </p>
-        ) : val?.recall !== undefined ? (
-          <p>
-            Finds about <strong>{pct(val.recall)}</strong> of objects, and <strong>{pct(val.precision)}</strong> of what it finds is right.
-            <span className="muted"> An estimate from {r.train.dataset.val_images} photos labelled automatically.</span>
-          </p>
         ) : (
-          <p className="muted">Check a few photos and train again to get a score.</p>
+          // No number here on purpose: scored on its own automatic labels, a model looks far
+          // better than it is (docs/BENCHMARKS.md, section 3).
+          <p className="muted">
+            Not tested yet. <Link to="../review">Check 10 photos</Link> and train again to get a real score.
+          </p>
         )}
       </div>
       <div className="row tight">

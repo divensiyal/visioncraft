@@ -404,3 +404,20 @@ def test_photo_detail_follows_object_size(client):
     assert suggest_imgsz([120, 80, 200, 90, 15]) == 640
     r = client.post("/api/projects", json={"name": "Size", "classes": [{"name": "ball"}]}, headers=WS)
     assert client.post(f"/api/projects/{r.json()['id']}/train", json={"imgsz": 100}, headers=WS).status_code == 422
+
+
+def test_two_uploads_at_once_both_arrive(client):
+    """The browser uploads two batches in parallel; neither may fail on a locked database."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    r = client.post("/api/projects", json={"name": "Parallel", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+
+    def send(k):
+        files = [("files", (f"{k}-{i}.png", _png((k * 40, i * 20, 9), (900, 700)), "image/png")) for i in range(6)]
+        return client.post(f"/api/projects/{pid}/images", files=files, headers=WS)
+
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(send, range(4)))
+    assert [r.status_code for r in replies] == [201] * 4
+    assert client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]["total"] == 24

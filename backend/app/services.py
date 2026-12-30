@@ -486,14 +486,12 @@ def distillation_report(
     gold = list(db.scalars(select(Image).where(Image.project_id == project.id, Image.split == "gold")))
     sess = inference.get_session(model_key, onnx_path)
     onnx_mb = onnx_path.stat().st_size / 1e6
-    # the cut-off training found best for this model; the app and the API start from it
-    conf = (train_info.get("val_vs_teacher_labels") or {}).get("best_conf") or DEFAULT_CONF
 
     report: dict = {
         "generated_at": datetime.now(UTC).isoformat(),
         "gold_images": len(gold),
         "train": train_info,
-        "student": {"onnx_mb": round(onnx_mb, 2), "conf": conf},
+        "student": {"onnx_mb": round(onnx_mb, 2)},
     }
 
     gts, p_student, p_consensus, p_single = [], [], [], []
@@ -534,7 +532,7 @@ def distillation_report(
     if gold:
         n = len(classes)
         report["gold"] = {
-            "student": _slim(evaluate(p_student, gts, n, conf_threshold=conf)),
+            "student": _slim(evaluate(p_student, gts, n, conf_threshold=DEFAULT_CONF)),
             "teacher_consensus": _slim(evaluate(p_consensus, gts, n)),
             "teacher_single_pass": _slim(evaluate(p_single, gts, n)),
         }

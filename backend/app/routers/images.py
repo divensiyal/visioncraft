@@ -79,12 +79,15 @@ def _add_image(db: Session, p: Project, filename: str, data: bytes) -> Image | s
     if len(data) > s.max_upload_mb * 1024 * 1024:
         return f"larger than {s.max_upload_mb} MB"
     sha = hashlib.sha256(data).hexdigest()
-    if db.scalar(select(Image.id).where(Image.project_id == p.id, Image.sha256 == sha)):
-        return "duplicate"
     try:
         full, thumb, w, h = _normalise(data)
     except (UnidentifiedImageError, OSError, ValueError, PILImage.DecompressionBombError):
         return "not an image"
+    # The slow work is done: start a fresh, short transaction, so that two uploads at once
+    # don't lock each other out on SQLite.
+    db.commit()
+    if db.scalar(select(Image.id).where(Image.project_id == p.id, Image.sha256 == sha)):
+        return "duplicate"
     img = Image(project_id=p.id, filename=filename[:255], storage_key="", thumb_key="", width=w, height=h, sha256=sha)
     db.add(img)
     db.flush()
@@ -93,6 +96,7 @@ def _add_image(db: Session, p: Project, filename: str, data: bytes) -> Image | s
     storage = get_storage()
     storage.put_bytes(img.storage_key, full, "image/jpeg")
     storage.put_bytes(img.thumb_key, thumb, "image/jpeg")
+    db.commit()
     return img
 
 

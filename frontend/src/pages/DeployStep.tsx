@@ -60,9 +60,7 @@ function Playground({ model, colors }: { model: TrainedModel; colors: string[] }
   const [det, setDet] = useState<Detector | null>(null);
   const [loading, setLoading] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  // Every model has its own best cut-off, measured at the end of training.
-  const best = model.report.student.conf ?? 0.25;
-  const [conf, setConf] = useState(best);
+  const [conf, setConf] = useState(0.3); // same cut-off as the accuracy report and the API
   const [stats, setStats] = useState<{ ms: number; fps?: number; n: number } | null>(null);
   const [camOn, setCamOn] = useState(false);
   const [looking, setLooking] = useState(false);

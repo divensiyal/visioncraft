@@ -197,7 +197,7 @@ export interface EvalMetrics {
 
 export interface ModelReport {
   gold_images: number;
-  student: { onnx_mb: number; latency_ms_cpu?: number; /** best cut-off for this model */ conf?: number };
+  student: { onnx_mb: number; latency_ms_cpu?: number; };
   teacher?: { passes: number; latency_ms_per_pass: number; latency_ms_total: number; device?: string | null };
   gold?: { student: EvalMetrics; teacher_consensus: EvalMetrics; teacher_single_pass: EvalMetrics };
   train: {

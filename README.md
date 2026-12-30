@@ -1,11 +1,13 @@
 # VisionCraft
 
-**Describe what to detect, drop in raw images, get a deployable object detector.**
+**Describe what to detect, drop in raw photos, get a deployable object detector.**
 
-VisionCraft turns a sentence ("find *hard hats* and *safety vests* in my images") and a folder of
+**[Try it live](https://visioncraft-bay.vercel.app)** · [How it works, in plain words](docs/HOW_IT_WORKS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Deploy your own](docs/DEPLOY.md)
+
+VisionCraft turns a sentence ("find *hard hats* and *safety vests* in my photos") and a folder of
 unlabelled photos into a small, fast detector that runs in a browser, on a phone, or behind an
 API. Open-vocabulary foundation models do the labeling. A consensus engine works out which of
-their labels to trust, so you only check the images where they disagree. The result is
+their labels to trust, so you only check the photos where they disagree. The result is
 then distilled into a model about 64× faster than the models that taught it.
 
 ![Home](docs/img/home.png)
@@ -46,15 +48,18 @@ part of the problem:
    output row is already a final detection. The same file runs in the browser via
    ONNX Runtime Web (WebGPU or WebAssembly, nothing leaves the device), behind the REST API,
    or on edge hardware.
-6. **Control plane / compute plane split.** The API never touches torch. Labeling and
+6. **Doubt is hidden, not guessed.** A photo with one sure and one doubtful box still teaches the
+   sure one. The doubtful region is greyed out in the training copy, so it counts neither as
+   the object nor as background.
+7. **Control plane / compute plane split.** The API never touches torch. Labeling and
    training go through a `Worker` interface: in-process for laptops and single-box
    self-hosting, or stateless serverless GPU functions on Modal that only see presigned URLs.
 
-| Review: only the doubtful boxes need you | Distillation report |
+| Label | Check: guesses are red |
 |---|---|
-| ![Review](docs/img/review.png) | ![Report](docs/img/report.png) |
-
-![Deploy](docs/img/deploy.png)
+| ![Label](docs/img/label.png) | ![Check](docs/img/check.jpg) |
+| **Train** | **Use, on your own device** |
+| ![Train](docs/img/train.png) | ![Use](docs/img/use.jpg) |
 
 ## How it works
 
@@ -121,8 +126,8 @@ Tests: `cd backend && pytest -q` (no ML dependencies needed).
 
 ### Photos to test with
 
-No dataset yet? This downloads openly licensed photos (Openverse and Wikimedia Commons, no key
-needed; Pexels with a free key) into a folder you can upload with **Add images → Folder**:
+No dataset yet? In the app, choose **Add photos → Find free photos on the web**. To get a folder
+instead (Openverse and Wikimedia Commons, no key needed; Pexels with a free key):
 
 ```bash
 python scripts/fetch_test_images.py "soccer ball" "football match" --count 300 --holdout 30
@@ -135,10 +140,9 @@ video upload. Authors and licences are written to `credits.csv`.
 
 ### On your phone
 
-Open the site on your phone with **Open on phone** (top bar) or **Try it on your phone** (Deploy
-step): scan the QR code and the same detectors open there. On the Deploy step you can take a photo
-or run the live camera; the model runs on the phone itself. Add the site to your home screen to
-use it like an app.
+Click **Open on phone** and scan the QR code: the same detectors open there. Under **Use** you can
+take a photo or run the live camera; the model runs on the phone itself. Add the site to your
+home screen to use it like an app.
 
 ## Deploying for free
 
@@ -165,13 +169,13 @@ GET  /api/projects/{id}/threshold-preview   live triage preview for new threshol
 GET  /api/projects/{id}/review/queue        most uncertain first, then audit sample
 PUT  /api/images/{id}/annotations           save a human verdict
 GET  /api/projects/{id}/quality             label quality incl. audit precision CI
-POST /api/projects/{id}/train               distil a student {budget, imgsz, base}
+POST /api/projects/{id}/train               distil a student {budget, imgsz (0 = automatic), base}
 GET  /api/projects/{id}/export/yolo         download the verified dataset
 POST /api/models/{id}/predict               run a trained model on an image
 ```
 
 ```bash
-curl -X POST "https://<api>/api/models/<model_id>/predict?conf=0.35" -F "file=@photo.jpg"
+curl -X POST "https://<api>/api/models/<model_id>/predict" -F "file=@photo.jpg"   # ?conf=0.5 for fewer, surer boxes
 ```
 
 ## Project layout
@@ -188,7 +192,9 @@ backend/
   app/workers/            Worker interface: local | modal
   modal_app.py            serverless GPU functions
 frontend/src/
-  pages/                  Images, Auto-label, Review, Train, Deploy
+  pages/                  one file per step: Images, Label, Review (Check), Train, Deploy (Use)
+  lib/undo.ts             deletes with an undo window
+  lib/webphotos.ts        free photos from Wikimedia Commons and Openverse
   components/BoxEditor.tsx  SVG box editor (draw, move, resize, keyboard-first)
   lib/detector.ts         in-browser inference (WebGPU / WASM)
 scripts/                  reproducible benchmark + end-to-end demo

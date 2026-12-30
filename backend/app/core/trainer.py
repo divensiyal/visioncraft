@@ -8,27 +8,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
-
 EPOCH_PRESETS = {"quick": 25, "standard": 60, "max": 120}
 SMALL_VAL_IMAGES = 10
-DEFAULT_CONF = 0.25
-
-
-def best_confidence(box) -> float:
-    """The confidence cut-off with the best balance of missed objects and false alarms.
-
-    Every model has its own: showing everything above a fixed 0.25 makes one model miss
-    objects and another see them everywhere. Clamped, because a small validation set can
-    put the peak anywhere.
-    """
-    try:
-        curve = box.f1_curve.mean(0)  # classes x thresholds -> thresholds
-        smooth = np.convolve(curve, np.ones(51) / 51, mode="same")  # a broad top beats a lucky spike
-        best = float(box.px[int(smooth.argmax())])
-    except (AttributeError, IndexError, TypeError, ValueError):
-        return DEFAULT_CONF
-    return round(min(max(best, 0.15), 0.6), 2)
+DEFAULT_CONF = 0.3  # cut-off for showing a detection (docs/BENCHMARKS.md, section 3)
 
 
 def train_student(
@@ -118,6 +100,5 @@ def train_student(
             "map50_95": float(box.map),
             "precision": float(box.mp),
             "recall": float(box.mr),
-            "best_conf": best_confidence(box),
         },
     }

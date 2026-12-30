@@ -31,6 +31,7 @@ export function JobProgress({ job, onCancel }: { job: Job; onCancel: () => void 
           {Math.round(job.progress * 100)}%{job.message ? `, ${job.message}` : ""}
         </span>
         <span className="spacer" />
+        <span className="muted hide-on-phone">Keep this page open</span>
         <button className="btn ghost small" onClick={onCancel}>
           Stop
         </button>

@@ -14,7 +14,7 @@ quality of the labels on images that skipped review.
 Thresholds were swept on stored votes (no models re-run). At the same review workload,
 the 3-voter consensus is better on both axes:
 
-| Preset (accept 0.55, reject 0.12) | Review share | Auto precision | Auto recall | Teacher mAP50 vs GT | Time / image |
+| Preset (accept 0.55, the default at the time, reject 0.12) | Review share | Auto precision | Auto recall | Teacher mAP50 vs GT | Time / image |
 |---|---:|---:|---:|---:|---:|
 | `fast`: 1 pass | 50% | 90.8% | 81.9% | 0.556 | 0.26 s |
 | `balanced`: 3 voters (flip, 800 px, synonym prompt) | 50% | **93.6%** | **84.6%** | **0.607** | 1.07 s |
@@ -72,3 +72,57 @@ Reading this honestly:
   This run surfaced the problem, so VisionCraft now always draws a random audit
   sample (10%, at least 10 images) and prefers it for the gold set.
 * 14 test images is small. The UI warns when the test set is below 20 images.
+
+## 3. Which boxes to trust, and what that does to the trained model
+
+*(December 2026, 2 vCPU, ultralytics 8.4.267)*
+
+Models trained in the app came out poor although training itself worked. The cause was the
+accept threshold of 0.55. Open-vocabulary teachers are rarely that confident even when they are
+right, so most photos waited for a manual check and never reached training.
+
+How often a fused box is right (IoU of at least 0.5 with a hand-drawn box), by confidence:
+
+| Confidence | Raccoon, kangaroo, hard hat + vest (one kind of scene each) | COCO128 (cluttered, six classes) |
+|---|---:|---:|
+| 0.55 and up | 98% (186 of 189) | 93% (157 of 169) |
+| 0.35 to 0.55 | **98%** (251 of 257) | 66% (40 of 61) |
+| 0.25 to 0.35 | 93% (159 of 171) | 48% (22 of 46) |
+| 0.12 to 0.25 | 89% (236 of 264) | 29% (28 of 96) |
+| below 0.12 | 65% (100 of 154) | 16% (24 of 151) |
+
+So 0.25 would suit tidy photo sets and hurt cluttered ones. The default is now **0.35**: on
+COCO128 the boxes in automatically accepted photos are still 91% right (98% at 0.55).
+
+Three things changed together:
+
+1. accept from 0.35 instead of 0.55
+2. photos that still wait for a check are used for their sure boxes, with doubtful regions greyed out
+3. the Check page saves the boxes it shows, instead of silently dropping undecided ones (not measured here)
+
+Effect of 1 and 2 on a YOLO26n trained for 60 epochs at 416 px **on automatic labels only, with no
+photo checked by hand**, and scored on hand-drawn boxes of photos it never saw:
+
+| Photo set | Settings | Photos used to train | mAP50 | Recall | Precision |
+|---|---|---:|---:|---:|---:|
+| Kangaroo (54 test photos) | before | 13 | 0.576 | 42% | 71% |
+| | **now** | 67 | **0.758** | **70%** | 69% |
+| Hard hat + vest (60 test photos) | before | 2 | 0.037 | 3% | 18% |
+| | **now** | 73 | **0.562** | **45%** | 86% |
+| Raccoon (60 test photos) | before | 45 | 0.740 | 65% | 71% |
+| | **now** | 79 | **0.888** | **85%** | 70% |
+
+Recall and precision are at a confidence of 0.25. Single runs on small test sets: read differences
+of a few points, such as those in precision, as noise.
+
+### Tried and dropped
+
+* **Starting the student from the teacher's own weights** (YOLOE-26n with its text prompt built
+  in) instead of COCO weights: 0.713 against 0.774 mAP50 on the kangaroo set.
+* **A confidence cut-off chosen per model** from the validation photos. Those carry automatic
+  labels, so they are the easy photos, and the chosen cut-off was far too strict (0.52 to 0.60). On
+  hand-drawn boxes it cut kangaroo recall from 70% to 43%. A fixed 0.30 came out at F1 0.56,
+  0.71 and 0.80, against a best possible 0.63, 0.71 and 0.83.
+* **Showing the validation score in the app.** For the same reason it is far too kind: 91% recall
+  for hard hats and vests where the truth was 45%. The app shows a score only when people have
+  checked photos to test on.

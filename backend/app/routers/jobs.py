@@ -175,7 +175,7 @@ def model_file(model_id: str, fname: str, db: Session = Depends(get_db)):
 
 @router.post("/models/{model_id}/predict")
 async def predict(
-    model_id: str, file: UploadFile = File(...), conf: float | None = None, db: Session = Depends(get_db)
+    model_id: str, file: UploadFile = File(...), conf: float = DEFAULT_CONF, db: Session = Depends(get_db)
 ):
     """Public inference endpoint for a trained model (send an image, get boxes)."""
     import numpy as np
@@ -201,8 +201,6 @@ async def predict(
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, "could not read image") from e
     sess = inference.get_session(m.id, onnx_path)
-    if conf is None:  # the cut-off that suits this model best
-        conf = ((m.report or {}).get("student") or {}).get("conf", DEFAULT_CONF)
     dets, ms = inference.predict(sess, rgb, m.imgsz, conf=conf)
     h, w = rgb.shape[:2]
     return {

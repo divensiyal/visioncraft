@@ -169,7 +169,7 @@ export default function LabelStep() {
             </button>
           ) : review > 0 ? (
             <Link className="btn big" to="../review">
-              Check {review} photo{review === 1 ? "" : "s"}
+              Check photos
             </Link>
           ) : (
             <Link className="btn big" to="../train">
@@ -183,6 +183,7 @@ export default function LabelStep() {
             </Link>
           )}
         </div>
+        {todo === 0 && review > 20 && <p className="muted">You don’t have to check them all. 10 to 20 already help, and training uses the sure boxes of the rest.</p>}
         {label.isError && <p className="error">{(label.error as Error).message}</p>}
       </section>
 
