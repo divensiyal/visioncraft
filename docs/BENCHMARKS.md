@@ -126,3 +126,40 @@ of a few points, such as those in precision, as noise.
 * **Showing the validation score in the app.** For the same reason it is far too kind: 91% recall
   for hard hats and vests where the truth was 45%. The app shows a score only when people have
   checked photos to test on.
+
+## 4. Close-ups
+
+*(December 2026, same machine)*
+
+A set of 65 soccer ball photos from the web came back with no box at all on 22 of them, mostly
+photos where the ball fills the frame. The teacher misses such objects at 640 px and often finds
+them once the photo is shrunk. So every preset now adds two looks, at 320 and 224 px, that are only
+asked about objects at least 45% as long as the image. They are counted separately and the surer
+box wins. Putting them into the normal average instead gained almost nothing.
+
+Labels at the default thresholds, against hand-drawn boxes (up to 60 photos per set, 150 for
+raccoon; "close-ups" are the same photos cropped around their biggest object):
+
+| `balanced` preset | Found before → now | Right before → now |
+|---|---:|---:|
+| Raccoon | 66% → 73% | 95% → 96% |
+| Raccoon, close-ups | 63% → 71% | 99% → 97% |
+| Kangaroo | 50% → 54% | 100% → 98% |
+| Kangaroo, close-ups | 44% → **64%** | 100% → 100% |
+| Hard hat + vest | 34% → 34% | 100% → 100% |
+| Hard hat + vest, close-ups | 22% → **55%** | 76% → 89% |
+| COCO128, six classes | 53% → 53% | 87% → 86% |
+| COCO128, close-ups | 57% → 57% | 94% → 92% |
+
+What that does to the trained model (YOLO26n, 416 px, automatic labels only):
+
+| Photo set | Run | mAP50 before → now | Recall before → now |
+|---|---|---:|---:|
+| Kangaroo, half of the photos close-ups (45 epochs) | 1 | 0.648 → 0.728 | 52% → 72% |
+| | 2 | 0.647 → 0.661 | 55% → 71% |
+| Kangaroo, ordinary photos (60 epochs) | 1 | 0.758 → 0.679 | 70% → 66% |
+
+So it helps when the photos contain close-ups. On ordinary photos it changes little: the labels
+differed by 6 boxes, 5 of them right. That run scored lower, but two runs of one setting also
+differ by up to 0.07, so a single run cannot tell a small loss from chance.
+
