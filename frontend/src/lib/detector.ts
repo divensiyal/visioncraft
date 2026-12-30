@@ -12,6 +12,29 @@ export interface Detection {
   box: [number, number, number, number]; // normalised xyxy
 }
 
+async function download(url: string, onProgress?: (frac: number) => void, cache: RequestCache = "default"): Promise<Uint8Array> {
+  const res = await fetch(url, { cache });
+  if (!res.ok) throw new Error(`the server answered with an error (${res.status})`);
+  const total = Number(res.headers.get("content-length")) || 0;
+  const reader = res.body!.getReader();
+  const chunks: Uint8Array[] = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    if (total && onProgress) onProgress(got / total);
+  }
+  const bytes = new Uint8Array(got);
+  let off = 0;
+  for (const c of chunks) {
+    bytes.set(c, off);
+    off += c.length;
+  }
+  return bytes;
+}
+
 export class Detector {
   private constructor(
     private session: ort.InferenceSession,
@@ -21,25 +44,9 @@ export class Detector {
   ) {}
 
   static async load(url: string, size: number, onProgress?: (frac: number) => void): Promise<Detector> {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`could not download model (${res.status})`);
-    const total = Number(res.headers.get("content-length")) || 0;
-    const reader = res.body!.getReader();
-    const chunks: Uint8Array[] = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      got += value.length;
-      if (total && onProgress) onProgress(got / total);
-    }
-    const bytes = new Uint8Array(got);
-    let off = 0;
-    for (const c of chunks) {
-      bytes.set(c, off);
-      off += c.length;
-    }
+    // If the first download breaks off (weak signal, or a full browser cache), try once more
+    // without the cache.
+    const bytes = await download(url, onProgress).catch(() => download(url, onProgress, "no-store"));
     const tryBackends: string[] = "gpu" in navigator ? ["webgpu", "wasm"] : ["wasm"];
     let lastErr: unknown;
     for (const ep of tryBackends) {

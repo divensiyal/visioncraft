@@ -74,7 +74,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let msg = res.statusText;
     try {
       const body = await res.json();
-      msg = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
+      const d = body.detail;
+      // validation errors come as a list; show their messages rather than raw JSON
+      msg = typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(". ") : JSON.stringify(d ?? body);
     } catch {
       /* not json */
     }
@@ -126,24 +128,6 @@ export interface Project {
   image_count?: number;
   cover_image?: string | null;
   model_count?: number;
-}
-
-export interface PhotoCredit {
-  image_id: string;
-  title: string;
-  creator: string;
-  license: string;
-  page: string;
-}
-
-/** One page of "Find photos online". Call again with ``cursor`` until it is null. */
-export interface PhotoImport {
-  created: ImageItem[];
-  credits: PhotoCredit[];
-  skipped: number;
-  cursor: string | null;
-  source: string;
-  note: string | null;
 }
 
 export interface ImageItem {
@@ -213,7 +197,7 @@ export interface EvalMetrics {
 
 export interface ModelReport {
   gold_images: number;
-  student: { onnx_mb: number; latency_ms_cpu?: number };
+  student: { onnx_mb: number; latency_ms_cpu?: number; };
   teacher?: { passes: number; latency_ms_per_pass: number; latency_ms_total: number; device?: string | null };
   gold?: { student: EvalMetrics; teacher_consensus: EvalMetrics; teacher_single_pass: EvalMetrics };
   train: {
@@ -231,7 +215,7 @@ export interface ModelReport {
     imgsz: number;
     seconds: number;
     device: string;
-    val_vs_teacher_labels?: { map50: number; map50_95: number };
+    val_vs_teacher_labels?: { map50: number; map50_95: number; precision?: number; recall?: number };
   };
 }
 
@@ -311,8 +295,6 @@ export const api = {
       body: fd,
     });
   },
-  importPhotos: (id: string, body: { query: string; want: number; cursor: string | null }) =>
-    request<PhotoImport>(`/api/projects/${id}/images/import`, { method: "POST", body: json(body) }),
   reviewQueue: (id: string) => request<ImageItem[]>(`/api/projects/${id}/review/queue`),
   image: (imageId: string) => request<ImageDetail>(`/api/images/${imageId}`),
   saveReview: (imageId: string, boxes: Box[]) =>

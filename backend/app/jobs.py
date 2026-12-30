@@ -196,19 +196,19 @@ def _run_train(job_id: str) -> dict:
                 label_device = last_label.result.get("device")
 
         epochs = int(params.get("epochs") or EPOCH_PRESETS.get(params.get("budget", "standard"), 60))
-        imgsz = int(params.get("imgsz") or 640)
+        imgsz = int(params.get("imgsz") or 0) or ds["suggested_imgsz"]
         base = params.get("base") or s.student_base
-        progress(0.03, f"dataset ready: {ds['train_images']} train / {ds['val_images']} val images", force=True)
+        progress(0.03, f"{ds['train_images'] + ds['val_images']} photos ready", force=True)
 
         result = get_worker().train(TrainTask(work / "dataset", work / "out", base, epochs, imgsz, job_id), progress)
 
-        progress(0.95, "evaluating on gold set", force=True)
+        progress(0.95, "testing the model", force=True)
         with session_scope() as db:
             project = db.get(Project, project_id)
             model = TrainedModel(
                 project_id=project_id,
                 job_id=job_id,
-                name=params.get("name") or f"{base.replace('.pt', '')} v{len(project.trained_models) + 1}",
+                name=params.get("name") or f"Model {len(project.trained_models) + 1}",
                 base=base,
                 imgsz=imgsz,
                 class_names=ds["names"],

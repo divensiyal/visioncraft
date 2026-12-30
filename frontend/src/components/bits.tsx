@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { Job } from "../lib/api";
 
@@ -20,26 +20,22 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export function JobProgress({ job, onCancel }: { job: Job; onCancel?: () => void }) {
-  const active = job.status === "running" || job.status === "queued";
+/** The running job, as one line under the top bar. */
+export function JobProgress({ job, onCancel }: { job: Job; onCancel: () => void }) {
   return (
-    <div className="stack" style={{ gap: "0.5rem" }}>
-      <div className="row between">
-        <span>
-          <strong>{job.kind === "label" ? "Auto-labeling" : "Training"}</strong>{" "}
-          <span className="muted">{active ? job.message || "starting" : job.status}</span>
+    <div className="job-strip" role="status">
+      <Progress value={job.progress} />
+      <div>
+        <strong>{job.kind === "label" ? "Labelling" : "Training"}</strong>
+        <span className="muted num">
+          {Math.round(job.progress * 100)}%{job.message ? `, ${job.message}` : ""}
         </span>
-        <span className="row" style={{ gap: "0.5rem" }}>
-          <span className="num muted">{Math.round(job.progress * 100)}%</span>
-          {active && onCancel && (
-            <button className="btn ghost small" onClick={onCancel}>
-              Stop
-            </button>
-          )}
-        </span>
+        <span className="spacer" />
+        <span className="muted hide-on-phone">Keep this page open</span>
+        <button className="btn ghost small" onClick={onCancel}>
+          Stop
+        </button>
       </div>
-      {active && <Progress value={job.progress} />}
-      {job.status === "failed" && <div className="error">{job.error}</div>}
     </div>
   );
 }
@@ -47,16 +43,6 @@ export function JobProgress({ job, onCancel }: { job: Job; onCancel?: () => void
 export function pct(v: number | undefined, digits = 0) {
   if (v === undefined || Number.isNaN(v)) return "–";
   return `${(v * 100).toFixed(digits)}%`;
-}
-
-export function useInterval(cb: () => void, ms: number | null) {
-  const ref = useRef(cb);
-  ref.current = cb;
-  useEffect(() => {
-    if (ms === null) return;
-    const id = setInterval(() => ref.current(), ms);
-    return () => clearInterval(id);
-  }, [ms]);
 }
 
 /** True once ``loading`` has lasted longer than ``ms`` (free-tier servers sleep when idle). */
@@ -87,15 +73,13 @@ export function Waking({ loading }: { loading: boolean }) {
 export function LastRunFailed({ jobs, kind, onRetry, retrying }: { jobs: Job[]; kind: Job["kind"]; onRetry?: () => void; retrying?: boolean }) {
   const last = jobs.find((j) => j.kind === kind);
   if (!last || last.status !== "failed") return null;
-  const what = kind === "train" ? "training run" : "auto-labeling run";
   return (
-    <div className="error stack" style={{ gap: "0.5rem" }} role="alert">
-      <strong>The last {what} failed.</strong>
-      <span className="small" style={{ wordBreak: "break-word" }}>
-        {last.error ?? "No error message was recorded."}
+    <div className="error" role="alert">
+      <span>
+        <strong>The last {kind === "train" ? "training" : "labelling"} run failed.</strong> {last.error ?? "No error message was recorded."}
       </span>
       {onRetry && (
-        <button className="btn small" style={{ justifySelf: "start" }} disabled={retrying} onClick={onRetry}>
+        <button className="btn small" disabled={retrying} onClick={onRetry}>
           Try again
         </button>
       )}

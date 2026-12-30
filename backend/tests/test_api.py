@@ -318,3 +318,106 @@ def test_empty_replies_carry_no_content_type(client):
         assert r.status_code == 204
         assert "content-type" not in r.headers and "content-encoding" not in r.headers
         assert r.content == b""
+
+
+def _votes(*boxes, cid):
+    """Three voters; each box is (x1, y1, x2, y2, score, how many of them saw it)."""
+    return {
+        "voters": ["a", "b", "c"],
+        "voter_classes": [[0], [0], [0]],
+        "class_ids": [cid],
+        "class_prompts": {str(cid): ["ball"]},
+        "detections": [[v, 0, x1, y1, x2, y2, s] for x1, y1, x2, y2, s, seen in boxes for v in range(seen)],
+    }
+
+
+def test_training_uses_sure_boxes_and_hides_doubtful_ones(client, tmp_path):
+    """A photo with one sure and one doubtful box still teaches the sure one. The doubtful
+    region is greyed out, so it counts neither as the object nor as background."""
+    import numpy as np
+
+    from app.db import SessionLocal
+    from app.models import Image as Img
+    from app.models import Project
+    from app.services import BLANK, apply_consensus, build_dataset, project_settings, project_stats
+
+    r = client.post("/api/projects", json={"name": "Partly", "classes": [{"name": "ball"}]}, headers=WS)
+    pid, cid = r.json()["id"], r.json()["classes"][0]["id"]
+    files = [("files", (f"p{i}.png", _png((200, i * 20, 40), (200, 100)), "image/png")) for i in range(4)]
+    ids = [c["id"] for c in client.post(f"/api/projects/{pid}/images", files=files, headers=WS).json()["created"]]
+    sure, doubtful = (0.1, 0.1, 0.4, 0.8, 0.9, 3), (0.3, 0.1, 0.9, 0.8, 0.6, 1)
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        for k, iid in enumerate(ids):
+            img = db.get(Img, iid)
+            img.votes = _votes(*([sure, doubtful] if k < 3 else [doubtful]), cid=cid)
+            apply_consensus(db, img, list(project.classes), project_settings(project))
+        db.commit()
+        stats = project_stats(db, project)
+        assert stats["by_status"]["needs_review"] == 4
+        assert stats["trainable_images"] == 3 and stats["trainable_boxes"] == 3  # the 4th has nothing sure in it
+        summary = build_dataset(db, project, tmp_path / "ds")
+    assert summary["partly_checked_images"] == 3 and summary["doubtful_regions_blanked"] == 3
+    assert summary["boxes"] == 3
+    photo = np.asarray(Image.open(next((tmp_path / "ds" / "images").rglob(f"{ids[0]}.*"))).convert("RGB")).astype(int)
+    assert abs(photo[50, 150] - BLANK).max() < 8  # inside the doubtful box only
+    assert abs(photo[50, 70] - [200, 0, 40]).max() < 12  # where both overlap, the sure object stays visible
+    assert abs(photo[50, 10] - [200, 0, 40]).max() < 8  # the rest of the photo is untouched
+
+
+def test_old_projects_move_to_the_new_thresholds(client):
+    from app.db import SessionLocal
+    from app.models import DEFAULT_PROJECT_SETTINGS, Annotation, Project
+    from app.models import Image as Img
+    from app.services import OLD_THRESHOLDS, upgrade_old_thresholds
+
+    ids = {}
+    for name, extra in (("Old", OLD_THRESHOLDS), ("Own", {"accept_threshold": 0.7, "reject_threshold": 0.2})):
+        r = client.post("/api/projects", json={"name": name, "classes": [{"name": "ball"}]}, headers=WS)
+        pid, cid = r.json()["id"], r.json()["classes"][0]["id"]
+        up = client.post(
+            f"/api/projects/{pid}/images", files=[("files", ("o.png", _png((9, 8, 7)), "image/png"))], headers=WS
+        )
+        ids[name] = (pid, up.json()["created"][0]["id"])
+        with SessionLocal() as db:
+            p = db.get(Project, pid)
+            p.settings = {**p.settings, **extra}
+            img = db.get(Img, ids[name][1])
+            img.votes, img.status = _votes((0.1, 0.1, 0.5, 0.5, 0.45, 3), cid=cid), "needs_review"
+            db.commit()
+    with SessionLocal() as db:
+        assert upgrade_old_thresholds(db) >= 1
+        assert upgrade_old_thresholds(db) == 0  # only once
+        old, own = db.get(Project, ids["Old"][0]), db.get(Project, ids["Own"][0])
+        assert old.settings["accept_threshold"] == DEFAULT_PROJECT_SETTINGS["accept_threshold"]
+        assert own.settings["accept_threshold"] == 0.7  # someone chose this, so it stays
+        assert db.get(Img, ids["Old"][1]).status == "auto_accepted"
+        assert db.query(Annotation).filter(Annotation.image_id == ids["Old"][1]).count() == 1
+        assert db.get(Img, ids["Own"][1]).status == "needs_review"
+
+
+def test_photo_detail_follows_object_size(client):
+    from app.services import suggest_imgsz
+
+    assert suggest_imgsz([]) == 640
+    assert suggest_imgsz([120, 80, 200, 15]) == 960  # a quarter of them would be tiny
+    assert suggest_imgsz([120, 80, 200, 90, 15]) == 640
+    r = client.post("/api/projects", json={"name": "Size", "classes": [{"name": "ball"}]}, headers=WS)
+    assert client.post(f"/api/projects/{r.json()['id']}/train", json={"imgsz": 100}, headers=WS).status_code == 422
+
+
+def test_two_uploads_at_once_both_arrive(client):
+    """The browser uploads two batches in parallel; neither may fail on a locked database."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    r = client.post("/api/projects", json={"name": "Parallel", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+
+    def send(k):
+        files = [("files", (f"{k}-{i}.png", _png((k * 40, i * 20, 9), (900, 700)), "image/png")) for i in range(6)]
+        return client.post(f"/api/projects/{pid}/images", files=files, headers=WS)
+
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(send, range(4)))
+    assert [r.status_code for r in replies] == [201] * 4
+    assert client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]["total"] == 24

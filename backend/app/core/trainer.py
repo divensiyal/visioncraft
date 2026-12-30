@@ -10,6 +10,7 @@ from pathlib import Path
 
 EPOCH_PRESETS = {"quick": 25, "standard": 60, "max": 120}
 SMALL_VAL_IMAGES = 10
+DEFAULT_CONF = 0.3  # cut-off for showing a detection (docs/BENCHMARKS.md, section 3)
 
 
 def train_student(
@@ -42,7 +43,7 @@ def train_student(
             frac = ep / max(trainer.epochs, 1)
             m = trainer.metrics or {}
             map50 = m.get("metrics/mAP50(B)")
-            msg = f"epoch {ep}/{trainer.epochs}" + (f" - val mAP50 {map50:.3f}" if map50 is not None else "")
+            msg = f"round {ep} of {trainer.epochs}" + (f", score {map50:.0%} so far" if map50 is not None else "")
             on_progress(0.05 + 0.85 * frac, msg)
 
     model.add_callback("on_fit_epoch_end", _epoch_end)
@@ -77,7 +78,7 @@ def train_student(
         best = run_dir / "weights" / "last.pt"
 
     if on_progress:
-        on_progress(0.92, "exporting ONNX")
+        on_progress(0.92, "packing the model")
     best_model = YOLO(str(best))
     val = best_model.val(data=str(data_yaml), imgsz=imgsz, device=device, verbose=False, plots=False)
     onnx_path = Path(best_model.export(format="onnx", imgsz=imgsz, simplify=True, nms=False, dynamic=False))

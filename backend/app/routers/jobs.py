@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import jobs
 from ..core.teachers import PRESETS
-from ..core.trainer import EPOCH_PRESETS
+from ..core.trainer import DEFAULT_CONF, EPOCH_PRESETS
 from ..db import get_db
 from ..deps import get_model, get_project, workspace
 from ..models import Job, Project, TrainedModel
@@ -71,13 +71,15 @@ def start_label(body: LabelIn, p: Project = Depends(get_project), db: Session = 
 
 class TrainIn(BaseModel):
     budget: str = Field("standard", pattern="^(quick|standard|max)$")
-    imgsz: int = Field(640, ge=320, le=1280)
+    imgsz: int = Field(0, ge=0, le=1280)  # 0 = choose from the size of the boxes
     base: str = Field("yolo26n.pt", pattern=r"^yolo26[nsm]\.pt$")
     name: str | None = None
 
 
 @router.post("/projects/{project_id}/train", status_code=202)
 def start_train(body: TrainIn, p: Project = Depends(get_project), db: Session = Depends(get_db)):
+    if 0 < body.imgsz < 320:
+        raise HTTPException(422, "imgsz must be at least 320, or 0 to choose automatically")
     params = body.model_dump() | {"epochs": EPOCH_PRESETS[body.budget]}
     return _start(db, p, "train", params)
 
@@ -172,7 +174,9 @@ def model_file(model_id: str, fname: str, db: Session = Depends(get_db)):
 
 
 @router.post("/models/{model_id}/predict")
-async def predict(model_id: str, file: UploadFile = File(...), conf: float = 0.25, db: Session = Depends(get_db)):
+async def predict(
+    model_id: str, file: UploadFile = File(...), conf: float = DEFAULT_CONF, db: Session = Depends(get_db)
+):
     """Public inference endpoint for a trained model (send an image, get boxes)."""
     import numpy as np
     from PIL import Image as PILImage
