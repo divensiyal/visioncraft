@@ -17,6 +17,20 @@ jobs:
       - run: ruff format --check .
       - run: pytest -q
 
+  photo-script:
+    # The test-photo script runs on people's own machines (often Anaconda's older Python),
+    # so check it on the versions they are likely to have.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { python: ["3.10", "3.11"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install pytest pillow
+      - run: python -m pytest -q backend/tests/test_fetch_script.py -p no:cacheprovider
+
   frontend:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }
