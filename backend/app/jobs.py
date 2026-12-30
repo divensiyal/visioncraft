@@ -32,9 +32,9 @@ from .services import (
     build_dataset,
     class_payload,
     distillation_report,
+    outdated,
     project_settings,
     refresh_audit_sample,
-    remap_votes,
 )
 from .storage import get_storage
 from .workers.base import LabelTask, TrainTask, get_worker
@@ -132,7 +132,7 @@ def _run_label(job_id: str) -> dict:
         if scope == "new":
             images = [i for i in images if i.votes is None]
         elif scope == "stale":
-            images = [i for i in images if i.votes is None or remap_votes(i.votes, classes)[1]]
+            images = [i for i in images if i.votes is None or outdated(i.votes, classes)]
         # never relabel human-reviewed images
         images = [i for i in images if i.status != "reviewed"]
         items = [(i.id, i.storage_key) for i in images]

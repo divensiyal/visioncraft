@@ -30,7 +30,8 @@ part of the problem:
 
 1. **Consensus labeling with uncertainty.** Every image is seen by several diverse *voters*:
    the same teacher on a mirrored copy, at a higher resolution, with synonym prompts, and
-   optionally a second, larger teacher. Votes are fused (weighted-boxes-fusion style), and
+   optionally a second, larger teacher. A separate pair of voters looks at a shrunken copy to
+   catch close-ups, which the teacher tends to miss at full size. Votes are fused (weighted-boxes-fusion style), and
    each box gets a confidence from *how many voters found it* and *how tightly their boxes
    agree*. Boxes are triaged into accept / ask a human / drop. On COCO128 this beats a single
    pass on both precision and recall at the same review workload ([benchmarks](docs/BENCHMARKS.md)).

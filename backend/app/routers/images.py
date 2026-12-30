@@ -18,7 +18,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import get_image, get_project
 from ..models import Annotation, Image, Job, Project, new_id
-from ..services import consensus_for, project_settings, refresh_audit_sample, remap_votes, review_queue
+from ..services import consensus_for, nothing_found, project_settings, refresh_audit_sample, remap_votes, review_queue
 from ..storage import get_storage, safe_delete_keys
 
 router = APIRouter(prefix="/api", tags=["images"])
@@ -148,6 +148,11 @@ def upload_images(
     return {"created": [image_out(i) for i in created], "skipped": skipped}
 
 
+def _with_status(status: str):
+    """Filter for the photo grid. "empty" is not a stored status: it means nothing was found."""
+    return nothing_found() if status == "empty" else Image.status.in_(status.split(","))
+
+
 @router.get("/projects/{project_id}/images")
 def list_images(
     p: Project = Depends(get_project),
@@ -159,7 +164,7 @@ def list_images(
 ):
     q = select(Image).where(Image.project_id == p.id)
     if status:
-        q = q.where(Image.status.in_(status.split(",")))
+        q = q.where(_with_status(status))
     total = db.scalar(select(func.count()).select_from(q.subquery()))
     order = {
         "newest": Image.created_at.desc(),
@@ -175,7 +180,7 @@ def list_image_ids(p: Project = Depends(get_project), db: Session = Depends(get_
     """Just the ids, for "select all" in the image grid."""
     q = select(Image.id).where(Image.project_id == p.id)
     if status:
-        q = q.where(Image.status.in_(status.split(",")))
+        q = q.where(_with_status(status))
     return list(db.scalars(q.order_by(Image.created_at.desc())))
 
 

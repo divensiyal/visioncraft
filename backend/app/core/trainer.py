@@ -41,10 +41,9 @@ def train_student(
         if on_progress:
             ep = trainer.epoch + 1
             frac = ep / max(trainer.epochs, 1)
-            m = trainer.metrics or {}
-            map50 = m.get("metrics/mAP50(B)")
-            msg = f"round {ep} of {trainer.epochs}" + (f", score {map50:.0%} so far" if map50 is not None else "")
-            on_progress(0.05 + 0.85 * frac, msg)
+            # No score here: the validation photos carry automatic labels, so it reads far
+            # too high (docs/BENCHMARKS.md, section 3).
+            on_progress(0.05 + 0.85 * frac, f"round {ep} of {trainer.epochs}")
 
     model.add_callback("on_fit_epoch_end", _epoch_end)
     on_cpu = device == "cpu"

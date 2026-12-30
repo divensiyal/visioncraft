@@ -114,6 +114,7 @@ export interface ProjectStats {
   stale: number;
   trainable_images: number;
   trainable_boxes: number;
+  nothing_found: number; // labelled, but no box came out
   gold: number;
 }
 

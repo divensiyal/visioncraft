@@ -29,9 +29,9 @@ const AMBIGUOUS: Record<string, string[]> = {
 };
 
 const PRESETS: { value: ProjectSettings["preset"]; label: string; about: string; secPerImg: number }[] = [
-  { value: "fast", label: "Quick", about: "Looks at each photo once. Expect more photos to check by hand.", secPerImg: 0.3 },
-  { value: "balanced", label: "Normal", about: "Looks at each photo three different ways and compares the answers.", secPerImg: 1.1 },
-  { value: "thorough", label: "Careful", about: "Adds a second, bigger model. Best labels, about three times slower.", secPerImg: 3.2 },
+  { value: "fast", label: "Quick", about: "Compares fewer looks at each photo. Expect more photos to check by hand.", secPerImg: 0.4 },
+  { value: "balanced", label: "Normal", about: "Looks at each photo in several ways and compares the answers.", secPerImg: 1.2 },
+  { value: "thorough", label: "Careful", about: "Adds a second, bigger model. Best labels, about three times slower.", secPerImg: 3.3 },
 ];
 
 const toInput = (c: LabelClass): ClassInput => ({ id: c.id, name: c.name, prompts: c.prompts.slice(1) });
@@ -196,7 +196,11 @@ export default function LabelStep() {
               Train a model
             </Link>
           )}
-          {todo > 0 && !activeJob && <span className="muted">Takes {estimate(todo)}.</span>}
+          {todo > 0 && !activeJob && (
+            <span className="muted">
+              Takes {estimate(todo)}.{s.stale > 0 && " Photos you checked keep their boxes."}
+            </span>
+          )}
           {todo === 0 && review > 0 && (
             <Link className="link" to="../train">
               or train right away
@@ -216,6 +220,17 @@ export default function LabelStep() {
           </div>
           <Segmented label="How carefully to look" value={preset} onChange={setPreset} options={PRESETS} />
         </div>
+        {labelled > 0 && todo === 0 && (
+          <div className="option">
+            <div>
+              <h3>Label again</h3>
+              <p className="muted small">New boxes for every photo, except the ones you checked. Takes {estimate(s.by_status.auto_accepted + review)}.</p>
+            </div>
+            <button className="btn secondary" disabled={!!activeJob || label.isPending || s.by_status.auto_accepted + review === 0} onClick={() => label.mutate("all")}>
+              Label again
+            </button>
+          </div>
+        )}
         {classes.map((c) => (
           <OtherNames key={c.id} c={c} onSave={(prompts) => save(classes.map((x) => (x.id === c.id ? { ...toInput(x), prompts } : toInput(x))))} />
         ))}

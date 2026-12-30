@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import BoxEditor, { type EditorBox } from "../components/BoxEditor";
 import { pct } from "../components/bits";
@@ -59,7 +59,13 @@ export default function ReviewStep() {
   const hidden = useHidden();
   const classes = project.classes;
 
-  const queue = useQuery({ queryKey: ["queue", project.id], queryFn: () => api.reviewQueue(project.id) });
+  // Two lists can be worked through here: the usual one, and photos where nothing was found.
+  const missed = useSearchParams()[0].get("list") === "empty";
+  const queueKey = useMemo(() => (missed ? ["queue", project.id, "empty"] : ["queue", project.id]), [missed, project.id]);
+  const queue = useQuery({
+    queryKey: queueKey,
+    queryFn: async () => (missed ? (await api.images(project.id, { status: "empty", limit: 500 })).items : api.reviewQueue(project.id)),
+  });
   const queueItems = useMemo(() => (queue.data ?? []).filter((q) => !hidden.has(q.id)), [queue.data, hidden]);
   const queueIds = useMemo(() => queueItems.map((q) => q.id), [queueItems]);
   const currentId = imageId && !hidden.has(imageId) ? imageId : imageId ? undefined : queueIds[0];
@@ -81,7 +87,10 @@ export default function ReviewStep() {
   }, [classes, drawClass]);
 
   const idx = currentId ? queueIds.indexOf(currentId) : -1;
-  const goto = useCallback((id: string | undefined) => navigate(id ? `/p/${project.id}/review/${id}` : `/p/${project.id}/review`), [navigate, project.id]);
+  const goto = useCallback(
+    (id: string | undefined) => navigate(`/p/${project.id}/review${id ? `/${id}` : ""}${missed ? "?list=empty" : ""}`),
+    [navigate, project.id, missed],
+  );
 
   // Fetch the next couple of images (labels and pixels) ahead of time, so "Save and next" is instant.
   const upcoming = queueIds.slice(idx + 1, idx + 3).join();
@@ -99,10 +108,10 @@ export default function ReviewStep() {
     (id: string, dropFromQueue: boolean) => {
       const i = queueIds.indexOf(id);
       const rest = queueIds.filter((x) => x !== id);
-      if (dropFromQueue) qc.setQueryData<ImageItem[]>(["queue", project.id], (q) => q?.filter((x) => x.id !== id));
+      if (dropFromQueue) qc.setQueryData<ImageItem[]>(queueKey, (q) => q?.filter((x) => x.id !== id));
       goto(rest[Math.max(i, 0)]);
     },
-    [queueIds, qc, project.id, goto],
+    [queueIds, qc, queueKey, goto],
   );
 
   const afterChange = (id: string) => {
@@ -233,16 +242,20 @@ export default function ReviewStep() {
 
   // The queue holds the doubtful photos first, then a few random spot-checks.
   const doubtful = queueItems.filter((q) => q.status === "needs_review").length;
-  const place = idx < doubtful ? `${idx + 1} of ${Math.max(project.stats!.by_status.needs_review, doubtful)}` : `Spot-check ${idx - doubtful + 1} of ${queueItems.length - doubtful}`;
+  const place = missed
+    ? `${idx + 1} of ${queueItems.length}`
+    : idx < doubtful ? `${idx + 1} of ${Math.max(project.stats!.by_status.needs_review, doubtful)}` : `Spot-check ${idx - doubtful + 1} of ${queueItems.length - doubtful}`;
 
   if (queue.isLoading) return <p className="muted">Loading…</p>;
   if (!currentId) {
     const st = project.stats!;
     return (
       <section className="intro">
-        <h1>{st.total === 0 ? "No photos yet." : st.by_status.new === st.total ? "Nothing is labelled yet." : "All checked."}</h1>
+        <h1>{missed ? "That was the last one." : st.total === 0 ? "No photos yet." : st.by_status.new === st.total ? "Nothing is labelled yet." : "All checked."}</h1>
         <p className="lede">
-          {st.total === 0
+          {missed
+            ? "You’ve looked at every photo where nothing was found."
+            : st.total === 0
             ? "Add photos first. The ones VisionCraft isn’t sure about will show up here."
             : st.by_status.new === st.total
               ? "Label your photos first. The ones VisionCraft isn’t sure about will show up here."
@@ -289,7 +302,7 @@ export default function ReviewStep() {
             </span>
           )}
         </div>
-        {d && <p className="muted">{d.stale ? "You changed what to look for after this was labelled. Label again for fresh boxes." : STATUS_COPY[d.status]}</p>}
+        {d && <p className="muted">{missed && !d.annotations.length ? "Nothing was found here. Draw a box around anything that was missed, or save if there’s nothing." : d.stale ? "You changed what to look for after this was labelled. Label again for fresh boxes." : STATUS_COPY[d.status]}</p>}
 
         {classes.length > 1 && (
           <div className="class-picker" role="radiogroup" aria-label="What new boxes are">

@@ -26,6 +26,7 @@ const DETAIL = [
 ];
 const ENOUGH_PHOTOS = 100;
 const ENOUGH_CHECKED = 10;
+const MANY_MISSED = 0.15; // share of photos with nothing found that is worth mentioning
 
 export default function TrainStep() {
   const { project, activeJob, lastJobs, refresh } = useProject();
@@ -64,10 +65,14 @@ export default function TrainStep() {
     return 2 + (s.trainable_images * epochs * perImage * size.cost * ((imgsz || 640) / 640) ** 2) / 60;
   })();
   const toCheck = s.by_status.needs_review + s.audit_pending;
-  const ready = s.trainable_images > 0;
+  const ready = s.trainable_boxes > 0;
 
   // One piece of advice at a time: whichever would help the model most.
-  const advice = !ready ? null : s.trainable_images < ENOUGH_PHOTOS ? (
+  const advice = !ready ? null : s.nothing_found > MANY_MISSED * s.total ? (
+    <>
+      Nothing was found in {s.nothing_found} photos, so most of them are left out. <Link to="..?show=empty">Look at them</Link> and draw the boxes that are missing.
+    </>
+  ) : s.trainable_images < ENOUGH_PHOTOS ? (
     <>
       More photos would help the most. <Link to="..">Add some</Link> to get to {ENOUGH_PHOTOS} or more.
     </>
@@ -84,7 +89,9 @@ export default function TrainStep() {
         <p className="lede num">
           {ready
             ? `${s.trainable_boxes} ${project.classes.length === 1 ? `${project.classes[0].name} ` : ""}box${s.trainable_boxes === 1 ? "" : "es"} to learn from. You get a small model that runs in the browser and on a phone.`
-            : "Label your photos first."}
+            : s.nothing_found
+              ? "None of your labelled photos has a box. Draw a few yourself, or try a simpler word on the Label page."
+              : "Label your photos first."}
         </p>
         {!activeJob && <LastRunFailed jobs={lastJobs} kind="train" onRetry={() => train.mutate()} retrying={train.isPending} />}
         <div className="row actions">
@@ -93,8 +100,8 @@ export default function TrainStep() {
               {activeJob?.kind === "train" ? "Training…" : shown.length ? "Train again" : "Start training"}
             </button>
           ) : (
-            <Link className="btn big" to={s.total ? "../label" : ".."}>
-              {s.total ? "Label photos" : "Add photos"}
+            <Link className="btn big" to={s.nothing_found ? "..?show=empty" : s.total ? "../label" : ".."}>
+              {s.nothing_found ? "Draw boxes" : s.total ? "Label photos" : "Add photos"}
             </Link>
           )}
           {ready && !activeJob && <span className="muted">Takes about {Math.max(3, Math.round(minutes / 5) * 5 || 3)} minutes. Keep this page open meanwhile.</span>}

@@ -6,6 +6,9 @@ Votes are fused per class with a Weighted-Boxes-Fusion style clustering, then ea
 fused box gets a confidence that rewards both *agreement* (how many voters found it)
 and *localisation consistency* (how tightly their boxes overlap).
 
+*Close-up* voters (see ``teachers.py``) form a second, separate panel for big objects. An
+object seen by both panels keeps the more confident of the two boxes.
+
 Boxes are then triaged:
 
 * ``accept``    - confident; goes straight into the training set
@@ -30,6 +33,7 @@ from .boxes import as_boxes, iou_matrix
 CLUSTER_IOU = 0.55  # members of one cluster must overlap the fused box this much
 CONFLICT_IOU = 0.70  # different classes on (almost) the same box = conflict
 CONFLICT_DOMINANCE = 2.0  # if one class is 2x as confident, the other is suppressed
+CLOSEUP_SIDE = 0.45  # close-up voters are asked about boxes at least this long (share of the image)
 
 
 @dataclass
@@ -76,12 +80,19 @@ class ConsensusResult:
         }
 
 
-def _applicable_voters(votes: dict, n_classes: int) -> np.ndarray:
-    """(n_classes,) number of voters that were asked about each class."""
-    voters = votes.get("voters", [])
+def _panels(votes: dict) -> list[list[int]]:
+    """Voter indices: the normal panel, then the close-up panel if there is one."""
+    specs = votes.get("voter_specs") or []
+    close = {vi for vi, spec in enumerate(specs) if spec.get("closeup")}
+    everyone = range(len(votes.get("voters", [])))
+    return [p for p in ([vi for vi in everyone if vi not in close], sorted(close)) if p]
+
+
+def _applicable_voters(votes: dict, panel: list[int], n_classes: int) -> np.ndarray:
+    """(n_classes,) number of voters of a panel that were asked about each class."""
     per_voter = votes.get("voter_classes")  # list[list[int]] | None
     counts = np.zeros(n_classes, dtype=np.int64)
-    for vi in range(len(voters)):
+    for vi in panel:
         classes = per_voter[vi] if per_voter and per_voter[vi] is not None else range(n_classes)
         for c in classes:
             if 0 <= c < n_classes:
@@ -120,19 +131,10 @@ def _cluster_class(boxes: np.ndarray, scores: np.ndarray, voters: np.ndarray):
     return [(c["box"], c["members"]) for c in clusters]
 
 
-def fuse(
-    votes: dict,
-    n_classes: int,
-    accept_threshold: float = 0.55,
-    reject_threshold: float = 0.12,
-) -> ConsensusResult:
-    """Fuse raw votes for one image into triaged boxes."""
-    dets = np.asarray(votes.get("detections", []), dtype=np.float64).reshape(-1, 7)
-    n_voters_per_class = _applicable_voters(votes, n_classes)
+def _fuse_panel(dets: np.ndarray, n_voters_per_class: np.ndarray) -> list[FusedBox]:
+    """Fuse the votes of one panel. Voters that stayed silent count as a score of 0."""
     fused: list[FusedBox] = []
-
-    for c in range(n_classes):
-        vc = int(n_voters_per_class[c])
+    for c, vc in enumerate(n_voters_per_class.tolist()):
         if vc == 0:
             continue
         sel = dets[dets[:, 1].astype(int) == c]
@@ -169,6 +171,46 @@ def fuse(
                     votes=uniq,
                 )
             )
+    return fused
+
+
+def _add_closeups(fused: list[FusedBox], closeups: list[FusedBox], reject_threshold: float) -> list[FusedBox]:
+    """Merge the close-up panel in: new big objects are added, known ones keep the surer box."""
+    out = list(fused)
+    for b in closeups:
+        if b.conf < reject_threshold:
+            continue
+        same = [i for i, a in enumerate(out) if a.cls == b.cls and _iou(a, b) >= CLUSTER_IOU]
+        if not same:
+            out.append(b)
+            continue
+        i = max(same, key=lambda i: _iou(out[i], b))
+        if b.conf > out[i].conf:
+            out[i] = b
+    return out
+
+
+def _iou(a: FusedBox, b: FusedBox) -> float:
+    return float(iou_matrix(np.array([[a.x1, a.y1, a.x2, a.y2]]), np.array([[b.x1, b.y1, b.x2, b.y2]]))[0, 0])
+
+
+def fuse(
+    votes: dict,
+    n_classes: int,
+    accept_threshold: float = 0.55,
+    reject_threshold: float = 0.12,
+) -> ConsensusResult:
+    """Fuse raw votes for one image into triaged boxes."""
+    dets = np.asarray(votes.get("detections", []), dtype=np.float64).reshape(-1, 7)
+    fused: list[FusedBox] = []
+    for i, panel in enumerate(_panels(votes)):
+        sel = dets[np.isin(dets[:, 0].astype(int), panel)]
+        counts = _applicable_voters(votes, panel, n_classes)
+        if i == 0:
+            fused = _fuse_panel(sel, counts)
+        else:
+            big = np.maximum(sel[:, 4] - sel[:, 2], sel[:, 5] - sel[:, 3]) >= CLOSEUP_SIDE
+            fused = _add_closeups(fused, _fuse_panel(sel[big], counts), reject_threshold)
 
     # --- triage -----------------------------------------------------------------
     for b in fused:

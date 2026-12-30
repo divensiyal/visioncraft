@@ -142,7 +142,7 @@ export function deleteImages(qc: QueryClient, projectId: string, ids: string[], 
           }),
         },
       );
-      qc.setQueryData<ImageItem[]>(["queue", projectId], (q) => q?.filter((i) => !gone.has(i.id)));
+      qc.setQueriesData<ImageItem[]>({ queryKey: ["queue", projectId] }, (q) => q?.filter((i) => !gone.has(i.id)));
       await Promise.all([
         ...["images", "project", "queue", "quality"].map((k) => qc.invalidateQueries({ queryKey: [k, projectId] })),
         qc.invalidateQueries({ queryKey: ["projects"] }),

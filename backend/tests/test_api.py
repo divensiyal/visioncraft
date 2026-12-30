@@ -365,6 +365,45 @@ def test_training_uses_sure_boxes_and_hides_doubtful_ones(client, tmp_path):
     assert abs(photo[50, 10] - [200, 0, 40]).max() < 8  # the rest of the photo is untouched
 
 
+def test_photos_where_nothing_was_found_are_counted_and_listed(client, tmp_path):
+    """The Train page says how many photos are really used, and links to the empty ones."""
+    from app.db import SessionLocal
+    from app.models import Image as Img
+    from app.models import Project
+    from app.services import apply_consensus, build_dataset, project_settings, project_stats
+
+    r = client.post("/api/projects", json={"name": "Empty", "classes": [{"name": "ball"}]}, headers=WS)
+    pid, cid = r.json()["id"], r.json()["classes"][0]["id"]
+    files = [("files", (f"e{i}.png", _png((90, i * 20, 40), (200, 100)), "image/png")) for i in range(9)]
+    ids = [c["id"] for c in client.post(f"/api/projects/{pid}/images", files=files, headers=WS).json()["created"]]
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        for k, iid in enumerate(ids):
+            img = db.get(Img, iid)
+            img.votes = _votes(*([(0.1, 0.1, 0.4, 0.8, 0.9, 3)] if k < 4 else []), cid=cid)
+            apply_consensus(db, img, list(project.classes), project_settings(project))
+        db.commit()
+        stats = project_stats(db, project)
+        summary = build_dataset(db, project, tmp_path / "ds")
+    assert stats["nothing_found"] == 5
+    assert stats["trainable_images"] == summary["train_images"] + summary["val_images"] == 5  # 4, and 1 empty one
+    listed = client.get(f"/api/projects/{pid}/images?status=empty", headers=WS).json()
+    assert listed["total"] == 5 and {i["id"] for i in listed["items"]} == set(ids[4:])
+    assert set(client.get(f"/api/projects/{pid}/images/ids?status=empty", headers=WS).json()) == set(ids[4:])
+
+
+def test_photos_labelled_before_closeup_voters_are_offered_again():
+    from types import SimpleNamespace
+
+    from app.services import outdated
+
+    classes = [SimpleNamespace(id=1, name="ball", prompts=["ball"], sort=0)]
+    votes = _votes(cid=1)
+    assert not outdated({**votes, "voter_specs": [{"imgsz": 640}, {"imgsz": 320, "closeup": True}]}, classes)
+    assert outdated({**votes, "voter_specs": [{"imgsz": 640}]}, classes)
+    assert outdated({**votes, "class_prompts": {"1": ["net"]}}, classes)  # the words changed
+
+
 def test_old_projects_move_to_the_new_thresholds(client):
     from app.db import SessionLocal
     from app.models import DEFAULT_PROJECT_SETTINGS, Annotation, Project

@@ -1,7 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Film, FolderOpen, Globe, Images, Trash2, X } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { Progress } from "../components/bits";
 import { Dialog, Menu, MenuItem, Segmented } from "../components/ui";
@@ -12,9 +12,11 @@ import { deleteImages, useHidden } from "../lib/undo";
 import { downloadPhotos, searchPhotos, type WebPhoto } from "../lib/webphotos";
 import { useProject } from "./ProjectLayout";
 
-const FILTERS: { key: "" | Status; label: string }[] = [
+type Filter = "" | "empty" | Status;
+const FILTERS: { key: Filter; label: string }[] = [
   { key: "", label: "All" },
   { key: "needs_review", label: "To check" },
+  { key: "empty", label: "Nothing found" },
   { key: "new", label: "Not labelled" },
   { key: "auto_accepted", label: "Labelled" },
   { key: "reviewed", label: "Checked by you" },
@@ -55,7 +57,9 @@ export default function ImagesStep() {
   const { project, activeJob, refresh } = useProject();
   const qc = useQueryClient();
   const hidden = useHidden();
-  const [filter, setFilter] = useState<"" | Status>("");
+  const [params, setParams] = useSearchParams();
+  const filter = FILTERS.find((f) => f.key === params.get("show"))?.key ?? "";
+  const setFilter = (f: Filter) => setParams(f ? { show: f } : {}, { replace: true });
   const [upload, setUpload] = useState<UploadState | null>(null);
   const [framesPerVideo, setFramesPerVideo] = useState(60);
   const [dragging, setDragging] = useState(false);
@@ -90,7 +94,7 @@ export default function ImagesStep() {
   itemsRef.current = items;
 
   const s = project.stats!;
-  const counts: Record<string, number> = { "": s.total, ...s.by_status };
+  const counts: Record<string, number> = { "": s.total, ...s.by_status, empty: s.nothing_found };
   const busy = !!upload && !upload.finished;
   const selecting = selectMode || selected.size > 0;
   const canDelete = !activeJob;
@@ -516,7 +520,7 @@ export default function ImagesStep() {
         ) : (
           <div className={`tiles ${selecting ? "selecting" : ""} ${images.isPlaceholderData ? "stale" : ""}`}>
             {items.map((img) => (
-              <Thumb key={img.id} img={img} selected={selected.has(img.id)} selecting={selecting} canDelete={canDelete} onToggle={toggle} onDelete={removeOne} />
+              <Thumb key={img.id} img={img} selected={selected.has(img.id)} selecting={selecting} canDelete={canDelete} list={filter === "empty" ? "?list=empty" : ""} onToggle={toggle} onDelete={removeOne} />
             ))}
           </div>
         ))}
@@ -594,6 +598,7 @@ const Thumb = memo(function Thumb({
   selected,
   selecting,
   canDelete,
+  list,
   onToggle,
   onDelete,
 }: {
@@ -601,6 +606,7 @@ const Thumb = memo(function Thumb({
   selected: boolean;
   selecting: boolean;
   canDelete: boolean;
+  list: string; // which list the Check page continues with
   onToggle: (id: string, range: boolean) => void;
   onDelete: (id: string) => void;
 }) {
@@ -613,7 +619,7 @@ const Thumb = memo(function Thumb({
   return (
     <div className={`tile ${img.status} ${selected ? "selected" : ""}`} style={{ viewTransitionName: `img-${img.id}` }}>
       <Link
-        to={`review/${img.id}`}
+        to={`review/${img.id}${list}`}
         className="tile-link"
         draggable={false}
         aria-label={`${img.filename}: ${STATUS_TEXT[img.status]}${boxes ? `, ${boxes}` : ""}`}

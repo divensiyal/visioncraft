@@ -4,6 +4,11 @@ A voter = (teacher weights, image size, horizontal flip, prompt variant). Runnin
 same image through several diverse voters and measuring how much they agree is what
 lets VisionCraft tell trustworthy auto-labels from doubtful ones.
 
+*Close-up* voters look at a shrunken copy of the image. The teacher often misses an object
+that fills most of the frame and finds it once the image is smaller. They are only asked
+about big objects and are counted separately (see ``consensus.fuse``), because at that size
+small objects are invisible and their silence would count against correct boxes.
+
 This module imports torch/ultralytics lazily so the API can run without them when a
 remote (Modal) worker does the heavy lifting.
 """
@@ -26,6 +31,7 @@ class VoterSpec:
     imgsz: int = 640
     flip: bool = False
     prompt_variant: int = 0  # 0 = primary prompt; k = k-th extra prompt
+    closeup: bool = False  # only asked about objects that fill much of the frame
 
     @property
     def name(self) -> str:
@@ -33,14 +39,18 @@ class VoterSpec:
         return f"{self.model}@{self.imgsz}{'+flip' if self.flip else ''}/{v}"
 
 
+# Two small passes cost about as much as a third of a normal one.
+CLOSEUP = [VoterSpec("small", imgsz=320, closeup=True), VoterSpec("small", imgsz=224, closeup=True)]
+
 PRESETS: dict[str, list[VoterSpec]] = {
     # 1 pass: quickest, no agreement signal beyond the raw score.
-    "fast": [VoterSpec("small")],
+    "fast": [VoterSpec("small"), *CLOSEUP],
     # 3 passes: original, mirrored, larger scale with the 2nd prompt if one exists.
     "balanced": [
         VoterSpec("small"),
         VoterSpec("small", flip=True),
         VoterSpec("small", imgsz=800, prompt_variant=1),
+        *CLOSEUP,
     ],
     # 5 passes incl. a second, larger teacher for model diversity.
     "thorough": [
@@ -49,9 +59,11 @@ PRESETS: dict[str, list[VoterSpec]] = {
         VoterSpec("small", imgsz=800, prompt_variant=1),
         VoterSpec("large"),
         VoterSpec("large", flip=True, prompt_variant=1),
+        *CLOSEUP,
     ],
 }
 
+# Each preset also gets the two small close-up passes.
 PRESET_INFO = {
     "fast": "1 teacher pass per image. Fastest; review queue relies on raw scores.",
     "balanced": "3 diverse passes (flip + multi-scale + synonym prompts). Recommended.",
