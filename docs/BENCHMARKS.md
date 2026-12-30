@@ -131,7 +131,7 @@ of a few points, such as those in precision, as noise.
 
 *(December 2026, same machine)*
 
-A set of 65 soccer ball photos from the web came back with no box at all on 22 of them, mostly
+A set of 65 soccer ball photos from the web came back with no box at all on 28 of them, mostly
 photos where the ball fills the frame. The teacher misses such objects at 640 px and often finds
 them once the photo is shrunk. So every preset now adds two looks, at 320 and 224 px, that are only
 asked about objects at least 45% as long as the image. They are counted separately and the surer
