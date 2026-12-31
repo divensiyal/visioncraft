@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { LastRunFailed, pct } from "../components/bits";
 import { Segmented } from "../components/ui";
-import { WordSlot } from "../components/WordSlot";
+import { splitWords, WordSlot } from "../components/WordSlot";
 import { api, type ClassInput, type LabelClass, type ProjectSettings } from "../lib/api";
 import { toast } from "../lib/toast";
 import { finishDeletes } from "../lib/undo";
@@ -29,9 +29,9 @@ const AMBIGUOUS: Record<string, string[]> = {
 };
 
 const PRESETS: { value: ProjectSettings["preset"]; label: string; about: string; secPerImg: number }[] = [
-  { value: "fast", label: "Quick", about: "Looks at each photo once. Expect more photos to check by hand.", secPerImg: 0.3 },
-  { value: "balanced", label: "Normal", about: "Looks at each photo three different ways and compares the answers.", secPerImg: 1.1 },
-  { value: "thorough", label: "Careful", about: "Adds a second, bigger model. Best labels, about three times slower.", secPerImg: 3.2 },
+  { value: "fast", label: "Quick", about: "Compares fewer looks at each photo. Expect more photos to check by hand.", secPerImg: 0.4 },
+  { value: "balanced", label: "Normal", about: "Looks at each photo in several ways and compares the answers.", secPerImg: 1.2 },
+  { value: "thorough", label: "Careful", about: "Adds a second, bigger model. Best labels, about three times slower.", secPerImg: 3.3 },
 ];
 
 const toInput = (c: LabelClass): ClassInput => ({ id: c.id, name: c.name, prompts: c.prompts.slice(1) });
@@ -79,6 +79,8 @@ export default function LabelStep() {
       },
     });
   };
+  const [draft, setDraft] = useState("");
+  const withNew = (names: string[]) => [...shown.map(toInput), ...names.filter((n) => !shown.some((c) => c.name.toLowerCase() === n)).map((n) => ({ name: n, prompts: [] }))];
   const vague = shown.find((c) => AMBIGUOUS[c.name.trim().toLowerCase()]);
 
   // ---- run
@@ -86,6 +88,13 @@ export default function LabelStep() {
   const label = useMutation({
     mutationFn: async (scope: "new" | "stale" | "all") => {
       await finishDeletes();
+      // a word still being typed counts too; photos labelled without it are looked at again
+      const next = withNew(splitWords(draft));
+      if (next.length > shown.length) {
+        await saveClasses.mutateAsync(next);
+        setDraft("");
+        scope = "stale";
+      }
       return api.startLabel(project.id, { scope, preset });
     },
     onSuccess: () => {
@@ -115,11 +124,17 @@ export default function LabelStep() {
           Find{" "}
           <WordSlot
             words={shown.map((c) => ({ key: String(c.id), text: c.name, color: c.color }))}
-            onAdd={(names) => save([...classes.filter((c) => !removing.includes(c.id)).map(toInput), ...names.map((n) => ({ name: n, prompts: [] }))])}
+            draft={draft}
+            onDraft={setDraft}
+            onAdd={(names) => save(withNew(names))}
+            onBlur={() => {
+              const names = splitWords(draft);
+              setDraft("");
+              if (withNew(names).length > shown.length) save(withNew(names));
+            }}
             onRemove={(k) => removeClass(Number(k))}
             label="What to find. Separate several things with commas."
             empty="something"
-            more="and…"
           />{" "}
           in {s.total === 1 ? "1 photo" : `${s.total} photos`}.
         </h1>
@@ -164,7 +179,12 @@ export default function LabelStep() {
               Add photos first
             </Link>
           ) : todo > 0 ? (
-            <button className="btn big" disabled={!!activeJob || !shown.length || label.isPending || saveClasses.isPending || removing.length > 0} onClick={() => label.mutate(s.stale ? "stale" : "new")}>
+            <button
+              className="btn big"
+              disabled={!!activeJob || !withNew(splitWords(draft)).length || label.isPending || saveClasses.isPending || removing.length > 0}
+              onMouseDown={(e) => e.preventDefault()} // the text box keeps the cursor, so nothing moves before the click lands
+              onClick={() => label.mutate(s.stale ? "stale" : "new")}
+            >
               {activeJob?.kind === "label" ? "Labelling…" : s.stale ? `Label ${s.stale} photos again` : `Label ${s.by_status.new} photo${s.by_status.new === 1 ? "" : "s"}`}
             </button>
           ) : review > 0 ? (
@@ -176,7 +196,11 @@ export default function LabelStep() {
               Train a model
             </Link>
           )}
-          {todo > 0 && !activeJob && <span className="muted">Takes {estimate(todo)}.</span>}
+          {todo > 0 && !activeJob && (
+            <span className="muted">
+              Takes {estimate(todo)}.{s.stale > 0 && " Photos you checked keep their boxes."}
+            </span>
+          )}
           {todo === 0 && review > 0 && (
             <Link className="link" to="../train">
               or train right away
@@ -196,6 +220,17 @@ export default function LabelStep() {
           </div>
           <Segmented label="How carefully to look" value={preset} onChange={setPreset} options={PRESETS} />
         </div>
+        {labelled > 0 && todo === 0 && (
+          <div className="option">
+            <div>
+              <h3>Label again</h3>
+              <p className="muted small">New boxes for every photo, except the ones you checked. Takes {estimate(s.by_status.auto_accepted + review)}.</p>
+            </div>
+            <button className="btn secondary" disabled={!!activeJob || label.isPending || s.by_status.auto_accepted + review === 0} onClick={() => label.mutate("all")}>
+              Label again
+            </button>
+          </div>
+        )}
         {classes.map((c) => (
           <OtherNames key={c.id} c={c} onSave={(prompts) => save(classes.map((x) => (x.id === c.id ? { ...toInput(x), prompts } : toInput(x))))} />
         ))}

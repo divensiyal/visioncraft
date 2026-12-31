@@ -365,6 +365,45 @@ def test_training_uses_sure_boxes_and_hides_doubtful_ones(client, tmp_path):
     assert abs(photo[50, 10] - [200, 0, 40]).max() < 8  # the rest of the photo is untouched
 
 
+def test_photos_where_nothing_was_found_are_counted_and_listed(client, tmp_path):
+    """The Train page says how many photos are really used, and links to the empty ones."""
+    from app.db import SessionLocal
+    from app.models import Image as Img
+    from app.models import Project
+    from app.services import apply_consensus, build_dataset, project_settings, project_stats
+
+    r = client.post("/api/projects", json={"name": "Empty", "classes": [{"name": "ball"}]}, headers=WS)
+    pid, cid = r.json()["id"], r.json()["classes"][0]["id"]
+    files = [("files", (f"e{i}.png", _png((90, i * 20, 40), (200, 100)), "image/png")) for i in range(9)]
+    ids = [c["id"] for c in client.post(f"/api/projects/{pid}/images", files=files, headers=WS).json()["created"]]
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        for k, iid in enumerate(ids):
+            img = db.get(Img, iid)
+            img.votes = _votes(*([(0.1, 0.1, 0.4, 0.8, 0.9, 3)] if k < 4 else []), cid=cid)
+            apply_consensus(db, img, list(project.classes), project_settings(project))
+        db.commit()
+        stats = project_stats(db, project)
+        summary = build_dataset(db, project, tmp_path / "ds")
+    assert stats["nothing_found"] == 5
+    assert stats["trainable_images"] == summary["train_images"] + summary["val_images"] == 5  # 4, and 1 empty one
+    listed = client.get(f"/api/projects/{pid}/images?status=empty", headers=WS).json()
+    assert listed["total"] == 5 and {i["id"] for i in listed["items"]} == set(ids[4:])
+    assert set(client.get(f"/api/projects/{pid}/images/ids?status=empty", headers=WS).json()) == set(ids[4:])
+
+
+def test_photos_labelled_before_closeup_voters_are_offered_again():
+    from types import SimpleNamespace
+
+    from app.services import outdated
+
+    classes = [SimpleNamespace(id=1, name="ball", prompts=["ball"], sort=0)]
+    votes = _votes(cid=1)
+    assert not outdated({**votes, "voter_specs": [{"imgsz": 640}, {"imgsz": 320, "closeup": True}]}, classes)
+    assert outdated({**votes, "voter_specs": [{"imgsz": 640}]}, classes)
+    assert outdated({**votes, "class_prompts": {"1": ["net"]}}, classes)  # the words changed
+
+
 def test_old_projects_move_to_the_new_thresholds(client):
     from app.db import SessionLocal
     from app.models import DEFAULT_PROJECT_SETTINGS, Annotation, Project
@@ -421,3 +460,62 @@ def test_two_uploads_at_once_both_arrive(client):
         replies = list(pool.map(send, range(4)))
     assert [r.status_code for r in replies] == [201] * 4
     assert client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]["total"] == 24
+
+
+def _photo(size, exif=None, quality=90):
+    import random
+
+    small = Image.frombytes("RGB", (64, 48), random.Random(size[0]).randbytes(64 * 48 * 3))
+    buf = io.BytesIO()
+    small.resize(size).save(buf, "JPEG", quality=quality, **({"exif": exif} if exif else {}))
+    return buf.getvalue()
+
+
+def test_photos_are_stored_upright_small_and_without_location():
+    from app.routers.images import MAX_SIDE, _normalise
+
+    ready = _photo((1280, 960))
+    full, thumb, w, h = _normalise(ready)
+    assert full == ready and (w, h) == (1280, 960)  # nothing to do, so no quality or time is lost
+    assert max(Image.open(io.BytesIO(thumb)).size) == 360
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # the camera was held sideways
+    exif[0x8825] = {1: "N", 2: (12.0, 58.0, 0.0)}  # where the photo was taken
+    full, _, w, h = _normalise(_photo((1280, 960), exif))
+    assert (w, h) == (960, 1280)
+    assert not Image.open(io.BytesIO(full)).getexif()
+
+    full, _, w, h = _normalise(_photo((5000, 3000)))
+    assert (w, h) == (MAX_SIDE, round(MAX_SIDE * 0.6)) and Image.open(io.BytesIO(full)).size == (w, h)
+
+    with pytest.raises(OSError):
+        _normalise(ready[: len(ready) // 2])  # cut off half way
+
+
+def test_the_site_stays_responsive_during_an_upload(client, monkeypatch):
+    """Uploads once blocked the whole server, so the host restarted it in the middle."""
+    import threading
+
+    from app.routers import images as images_mod
+
+    r = client.post("/api/projects", json={"name": "Slow", "classes": [{"name": "cup"}]}, headers=WS)
+    pid = r.json()["id"]
+    started, normalise = threading.Event(), images_mod._normalise
+
+    def slow(data):
+        started.set()
+        time.sleep(1.5)
+        return normalise(data)
+
+    monkeypatch.setattr(images_mod, "_normalise", slow)
+    files = [("files", ("s.jpg", _photo((640, 480)), "image/jpeg"))]
+    t = threading.Thread(target=lambda: client.post(f"/api/projects/{pid}/images", files=files, headers=WS))
+    t.start()
+    assert started.wait(5)
+    t0 = time.time()
+    assert client.get("/api/health").status_code == 200
+    assert client.get(f"/api/projects/{pid}/images", headers=WS).status_code == 200
+    assert time.time() - t0 < 1
+    t.join()
+    assert client.get(f"/api/projects/{pid}", headers=WS).json()["stats"]["total"] == 1

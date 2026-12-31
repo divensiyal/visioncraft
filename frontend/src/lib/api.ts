@@ -114,6 +114,7 @@ export interface ProjectStats {
   stale: number;
   trainable_images: number;
   trainable_boxes: number;
+  nothing_found: number; // labelled, but no box came out
   gold: number;
 }
 
@@ -287,13 +288,29 @@ export const api = {
     const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
     return request<{ total: number; items: ImageItem[] }>(`/api/projects/${id}/images?${q}`);
   },
-  upload: (id: string, files: File[]) => {
-    const fd = new FormData();
-    files.forEach((f) => fd.append("files", f, f.name));
-    return request<{ created: ImageItem[]; skipped: { filename: string; reason: string }[] }>(`/api/projects/${id}/images`, {
-      method: "POST",
-      body: fd,
-    });
+  /** Upload photos. If the server drops out, wait for it to come back and send them again;
+   * it recognises photos it already has, so nothing is added twice. */
+  upload: async (id: string, files: File[], opts: { onWaiting: (waiting: boolean) => void; stopped: () => boolean }): Promise<{ added: number; skipped: { filename: string; reason: string }[] }> => {
+    const waits = [2, 6, 15, 30];
+    for (let attempt = 0; ; attempt++) {
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f, f.name));
+      try {
+        const r = await request<{ created: ImageItem[]; skipped: { filename: string; reason: string }[] }>(`/api/projects/${id}/images`, { method: "POST", body: fd });
+        opts.onWaiting(false);
+        // on a second try, "duplicate" means the first one got through after all
+        const arrived = attempt ? r.skipped.filter((s) => s.reason === "duplicate").length : 0;
+        return { added: r.created.length + arrived, skipped: attempt ? r.skipped.filter((s) => s.reason !== "duplicate") : r.skipped };
+      } catch (e) {
+        const gone = !(e instanceof ApiError) || e.status >= 500;
+        if (!gone || attempt >= waits.length) throw e;
+        opts.onWaiting(true);
+        for (let s = 0; s < waits[attempt]; s++) {
+          if (opts.stopped()) throw e;
+          await new Promise((done) => setTimeout(done, 1000));
+        }
+      }
+    }
   },
   reviewQueue: (id: string) => request<ImageItem[]>(`/api/projects/${id}/review/queue`),
   image: (imageId: string) => request<ImageDetail>(`/api/images/${imageId}`),

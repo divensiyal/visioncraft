@@ -5,7 +5,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { useSlow, Waking } from "../components/bits";
 import { Menu, MenuItem } from "../components/ui";
-import { WordSlot } from "../components/WordSlot";
+import { splitWords, WordSlot } from "../components/WordSlot";
 import { api, fileUrl } from "../lib/api";
 import { deleteDetector, useHidden } from "../lib/undo";
 
@@ -22,7 +22,7 @@ export default function Home() {
   const qc = useQueryClient();
   const hidden = useHidden();
   const [classes, setClasses] = useState<string[]>([]);
-  const [draft, setDraft] = useState<string[]>([]);
+  const [draft, setDraft] = useState("");
   const navigate = useNavigate();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const shown = projects.data?.filter((p) => !hidden.has(p.id));
@@ -32,7 +32,7 @@ export default function Home() {
     onSuccess: (p) => navigate(`/p/${p.id}`),
   });
   const slowCreate = useSlow(create.isPending);
-  const all = [...classes, ...draft.filter((d) => !classes.includes(d))];
+  const all = [...new Set([...classes, ...splitWords(draft)])]; // the word being typed counts too
 
   return (
     <main className="page">
@@ -43,6 +43,7 @@ export default function Home() {
             words={classes.map((c) => ({ key: c, text: c }))}
             onAdd={(names) => setClasses((c) => [...c, ...names].slice(0, 12))}
             onRemove={(k) => setClasses((c) => c.filter((x) => x !== k))}
+            draft={draft}
             onDraft={setDraft}
             onEnterEmpty={() => classes.length && create.mutate(classes)}
             label="What should the detector find? Separate several things with commas."
@@ -62,7 +63,14 @@ export default function Home() {
           <span className="examples">
             or try{" "}
             {EXAMPLES.map((ex) => (
-              <button key={ex.join()} className="link" onClick={() => setClasses(ex)}>
+              <button
+                key={ex.join()}
+                className="link"
+                onClick={() => {
+                  setClasses(ex);
+                  setDraft("");
+                }}
+              >
                 {ex.join(" + ")}
               </button>
             ))}

@@ -6,6 +6,7 @@ import pytest
 from app.core.boxes import greedy_match, hflip, iou_matrix
 from app.core.consensus import fuse
 from app.core.metrics import evaluate, label_agreement, wilson_interval
+from app.core.teachers import PRESETS, plan_voters
 
 
 # ---------------------------------------------------------------- boxes
@@ -215,3 +216,41 @@ def test_small_validation_sets_train_to_the_end(tmp_path, monkeypatch, n_val, ex
     assert calls["loaded"][-1] == expect_weights
     assert (tmp_path / "out" / "model.pt").read_bytes() == expect_weights.split(".")[0].encode()
     assert out["kept"] == ("last epoch" if n_val < 10 else "best epoch")
+
+
+def _closeup_votes(dets):
+    """Three normal voters, then two close-up ones (numbers 3 and 4)."""
+    v = _votes(dets, 5, voter_classes=[[0]] * 5)
+    v["voter_specs"] = [{"closeup": False}] * 3 + [{"closeup": True}] * 2
+    return v
+
+
+def test_closeup_voters_find_big_objects_the_others_missed():
+    big = [0.1, 0.1, 0.9, 0.9]
+    r = fuse(_closeup_votes([[3, 0, *big, 0.6], [4, 0, *big, 0.7]]), 1, 0.35)
+    assert [b.decision for b in r.boxes] == ["accept"] and r.boxes[0].support == 1.0
+    # one of the two alone is only a guess
+    r = fuse(_closeup_votes([[3, 0, *big, 0.6]]), 1, 0.35)
+    assert r.status == "needs_review"
+
+
+def test_closeup_voters_have_no_say_about_small_objects():
+    small = [0.4, 0.4, 0.5, 0.5]
+    seen = [[v, 0, *small, 0.6] for v in range(3)]
+    with_them, without = fuse(_closeup_votes(seen), 1, 0.35), fuse(_votes(seen, 3), 1, 0.35)
+    assert with_them.boxes[0].conf == without.boxes[0].conf  # their silence costs nothing
+    assert not fuse(_closeup_votes([[3, 0, *small, 0.9], [4, 0, *small, 0.9]]), 1, 0.35).boxes
+
+
+def test_an_object_seen_by_both_panels_is_one_box_with_the_better_confidence():
+    big = [0.1, 0.1, 0.9, 0.9]
+    dets = [[v, 0, *big, 0.3] for v in range(3)] + [[v, 0, *big, 0.8] for v in (3, 4)]
+    r = fuse(_closeup_votes(dets), 1, 0.35)
+    assert len(r.boxes) == 1 and abs(r.boxes[0].conf - 0.8) < 1e-6
+
+
+def test_every_preset_takes_a_closeup_look():
+    for name in PRESETS:
+        voters, _, applicable = plan_voters(name, [["ball"], ["net"]])
+        assert sum(v.closeup for v in voters) == 2
+        assert all(a == [0, 1] for v, a in zip(voters, applicable, strict=True) if v.closeup)

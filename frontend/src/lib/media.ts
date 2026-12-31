@@ -40,8 +40,8 @@ const MAX_SIDE = 2048; // the server keeps at most this, so anything bigger is w
  * here first makes uploads several times faster on a normal connection. EXIF rotation is
  * applied while decoding, so the result is upright. Anything that can't be decoded here
  * (HEIC on most browsers, unusual formats) is sent as-is and handled by the server. */
-export async function shrinkForUpload(file: File): Promise<File> {
-  if (file.size < 1_200_000 || !/^image\/(jpeg|png|webp)$/.test(file.type) || typeof createImageBitmap !== "function") return file;
+export async function shrinkForUpload(file: File, opts: { always?: boolean } = {}): Promise<File> {
+  if ((file.size < 1_200_000 && !opts.always) || !/^image\/(jpeg|png|webp)$/.test(file.type) || typeof createImageBitmap !== "function") return file;
   let bmp: ImageBitmap | null = null;
   try {
     bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -57,7 +57,7 @@ export async function shrinkForUpload(file: File): Promise<File> {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bmp, 0, 0, w, h);
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.93));
-    if (!blob || blob.size >= file.size) return file;
+    if (!blob || (blob.size >= file.size && !opts.always)) return file;
     return new File([blob], file.name, { type: "image/jpeg", lastModified: file.lastModified });
   } catch {
     return file;

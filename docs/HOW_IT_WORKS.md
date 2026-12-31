@@ -32,7 +32,8 @@ upright, saves a full copy and a thumbnail, and skips exact duplicates by compar
 ### 2. Label
 
 The teacher looks at each photo three times: as it is, mirrored, and enlarged. Each look is a
-**voter**.
+**voter**. Two more voters look at a shrunken copy, only to find things that fill most of the
+photo. The teacher often misses those up close, like reading a poster with your nose against it.
 
 > Like asking three friends to count the people in a photo. If all three say four, you believe
 > it. If they say four, four and two, you look yourself.
@@ -49,6 +50,9 @@ The teacher looks at each photo three times: as it is, mirrored, and enlarged. E
 | 0.35 or more | trusted, goes to training |
 | 0.12 to 0.35 | you are asked |
 | below 0.12 | ignored |
+
+Photos where nothing was found are mostly left out of training. The Train page says how many
+there are and links to them, because often the object is there and was missed.
 
 The raw votes are stored. Moving the sliders only repeats the sorting, which takes
 microseconds, so no model has to run again.

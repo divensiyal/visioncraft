@@ -11,7 +11,7 @@ from ..services import zip_dir
 from ..storage import get_storage, safe_delete_prefix
 from .base import LabelTask, ProgressFn, TrainTask, VotesFn, Worker
 
-CHUNK = 48
+CHUNK = 24  # photos per container: small enough that the progress bar keeps moving
 
 
 class ModalWorker(Worker):
@@ -37,13 +37,14 @@ class ModalWorker(Worker):
         on_progress(0.01, "starting up, this can take a minute")
         chunks = [task.items[i : i + CHUNK] for i in range(0, n, CHUNK)]
         payloads = [[(iid, storage.presigned_get(key, 3600)) for iid, key in chunk] for chunk in chunks]
-        # Fan out: chunks run in parallel containers, results stream back in order.
-        for result in fn.map(payloads, kwargs={"class_prompts": task.class_prompts, "preset": task.preset}):
+        # Fan out: chunks run in parallel containers, results come back as each one finishes.
+        kwargs = {"class_prompts": task.class_prompts, "preset": task.preset}
+        for result in fn.map(payloads, kwargs=kwargs, order_outputs=False):
             device = result.get("device", device)
             for image_id, votes in result["votes"].items():
                 on_votes(image_id, votes)
                 done += 1
-            on_progress(done / n, f"{done} of {n} photos")
+                on_progress(done / n, f"{done} of {n} photos")
         return {"device": device}
 
     def train(self, task: TrainTask, on_progress: ProgressFn) -> dict:

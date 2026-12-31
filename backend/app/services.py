@@ -37,6 +37,13 @@ def class_payload(classes: list[LabelClass]) -> tuple[list[int], list[list[str]]
     return ids, prompts
 
 
+def outdated(votes: dict, classes: list[LabelClass]) -> bool:
+    """Would labelling this photo again help? Yes if the classes changed since, or if it was
+    labelled before close-up voters existed."""
+    specs = votes.get("voter_specs")
+    return remap_votes(votes, classes)[1] or bool(specs and not any(v.get("closeup") for v in specs))
+
+
 def attach_class_meta(votes: dict, classes: list[LabelClass]) -> dict:
     """Votes come back from a worker with class *indices*; pin them to class ids + prompts
     so later edits to the class list can be detected."""
@@ -184,16 +191,26 @@ def preview_thresholds(db: Session, project: Project, accept: float, reject: flo
 
 
 # ---------------------------------------------------------------------------- stats
+def has_box():
+    """SQL condition: the image has at least one box."""
+    return select(Annotation.id).where(Annotation.image_id == Image.id).correlate(Image).exists()
+
+
+def nothing_found():
+    """SQL condition: labelled automatically, and no box came out of it. Often the object is
+    there and was missed, so these are worth a look."""
+    return and_(Image.status == "auto_accepted", ~has_box())
+
+
 def _usable_for_training(project: Project):
     """SQL condition: images training can learn from right now.
 
     An image that still waits for review counts when it has at least one sure box. Its
     doubtful regions are blanked out in the dataset (see ``build_dataset``).
     """
-    has_box = select(Annotation.id).where(Annotation.image_id == Image.id).correlate(Image).exists()
     return and_(
         Image.project_id == project.id,
-        or_(Image.status.in_(TRAINABLE), and_(Image.status == "needs_review", has_box)),
+        or_(Image.status.in_(TRAINABLE), and_(Image.status == "needs_review", has_box())),
     )
 
 
@@ -216,16 +233,24 @@ def project_stats(db: Session, project: Project) -> dict:
                 Image.project_id == project.id, Image.votes.is_not(None), Image.status != "reviewed"
             )
         ):
-            if remap_votes(votes, classes)[1]:
+            if outdated(votes, classes):
                 stale += 1
     usable = _usable_for_training(project)
     n_boxes = db.scalar(select(func.count(Annotation.id)).join(Image, Image.id == Annotation.image_id).where(usable))
+
+    def count(*where) -> int:
+        return db.scalar(select(func.count(Image.id)).where(*where)) or 0
+
+    with_boxes = count(usable, has_box())
+    empty_checked = count(usable, ~has_box(), Image.status == "reviewed")
+    empty = count(Image.project_id == project.id, nothing_found())
     return {
         "total": total,
         "by_status": {k: by_status.get(k, 0) for k in ("new", "needs_review", "auto_accepted", "reviewed", "excluded")},
         "audit_pending": audit_pending or 0,
         "stale": stale,
-        "trainable_images": db.scalar(select(func.count(Image.id)).where(usable)) or 0,
+        "trainable_images": with_boxes + empty_checked + min(empty, empty_room(with_boxes, empty_checked)),
+        "nothing_found": empty,
         "trainable_boxes": n_boxes or 0,
         "gold": db.scalar(select(func.count()).where(Image.project_id == project.id, Image.split == "gold")) or 0,
     }
@@ -332,6 +357,11 @@ def assign_gold(db: Session, project: Project, rate: float = 0.3, min_gold: int 
 MAX_BACKGROUND_SHARE = 0.15
 
 
+def empty_room(with_boxes: int, empty_checked: int) -> int:
+    """How many unchecked photos without a box training may use."""
+    return max(0, math.ceil(MAX_BACKGROUND_SHARE * with_boxes) - empty_checked)
+
+
 def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float = 0.15) -> dict:
     """Write a YOLO-format dataset (gold images excluded) and return a summary."""
     storage = get_storage()
@@ -358,8 +388,7 @@ def build_dataset(db: Session, project: Project, out_dir: Path, val_rate: float 
     empty_unchecked = sorted(
         [i for i in candidates if not has_boxes(i) and i.status == "auto_accepted"], key=lambda i: _h(i.id)
     )
-    room = max(0, math.ceil(MAX_BACKGROUND_SHARE * len(pos)) - len(empty_checked))
-    empty_kept = empty_unchecked[:room]
+    empty_kept = empty_unchecked[: empty_room(len(pos), len(empty_checked))]
     empty_left_out = len(empty_unchecked) - len(empty_kept)
     if not pos:
         raise ValueError(

@@ -174,9 +174,7 @@ def model_file(model_id: str, fname: str, db: Session = Depends(get_db)):
 
 
 @router.post("/models/{model_id}/predict")
-async def predict(
-    model_id: str, file: UploadFile = File(...), conf: float = DEFAULT_CONF, db: Session = Depends(get_db)
-):
+def predict(model_id: str, file: UploadFile = File(...), conf: float = DEFAULT_CONF, db: Session = Depends(get_db)):
     """Public inference endpoint for a trained model (send an image, get boxes)."""
     import numpy as np
     from PIL import Image as PILImage
@@ -194,7 +192,7 @@ async def predict(
         onnx_path = Path(tempfile.gettempdir()) / "vc-models" / f"{m.id}.onnx"
         if not onnx_path.exists():
             storage.download_to(m.onnx_key, onnx_path)
-    data = await file.read()
+    data = file.file.read()
     try:
         with PILImage.open(io.BytesIO(data)) as im:
             rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
